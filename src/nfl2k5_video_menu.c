@@ -268,8 +268,12 @@ static const char *s_mod_labels[VM_MAX_ROWS];
  * clip ANM_CELEBRATE_USER_L_25 in place, keeping its name, so its row names that
  * clip (custom-animations\tool\install_same_name.py). */
 static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slickback", "Carnell Stomp" };
-static const char *const k_custom_resources[] = { "ANM_CUSTOM_GRIDDY_01", "ANM_CUSTOM_SLIDE_001",
-                                                  "ANM_CUSTOM_STANK_001", "ANM_CUSTOM_SLICKBACK1",
+/* Each custom dance sits in an unused retail clip slot under that clip's own
+ * name (the old ANM_CUSTOM_* names were in no bank, so those rows played a
+ * fallback): Griddy USER_R_27, Slide USER_L_27, Stank USER_R_26, Slickback
+ * USER_L_26, Carnell Stomp USER_L_25. */
+static const char *const k_custom_resources[] = { "ANM_CELEBRATE_USER_R_27", "ANM_CELEBRATE_USER_L_27",
+                                                  "ANM_CELEBRATE_USER_R_26", "ANM_CELEBRATE_USER_L_26",
                                                   "ANM_CELEBRATE_USER_L_25" };
 #define CUSTOM_CELEBRATIONS ((uint32_t)(sizeof k_custom_labels / sizeof k_custom_labels[0]))
 #define CUSTOM_END (37u + CUSTOM_CELEBRATIONS)
