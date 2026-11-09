@@ -275,11 +275,71 @@ static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slic
 static const char *const k_custom_resources[] = { "ANM_CELEBRATE_USER_R_27", "ANM_CELEBRATE_USER_L_27",
                                                   "ANM_CELEBRATE_USER_R_26", "ANM_CELEBRATE_USER_L_26",
                                                   "ANM_CELEBRATE_USER_L_25" };
-#define CUSTOM_CELEBRATIONS ((uint32_t)(sizeof k_custom_labels / sizeof k_custom_labels[0]))
+/* The rows above are the built-in default. custom-animations\celebrations.txt
+ * in the game folder replaces them when present (one "Menu name = clip slot"
+ * per line, # comments), so the Dance Editor
+ * (E:\NFL2K5-PC\custom-animations\Dance Editor.cmd) adds and renames rows
+ * without a rebuild. Read once, at start-up. */
+#define CUSTOM_MAX 24u
+#define CUSTOM_CELEBRATIONS custom_rows_count()
 #define CUSTOM_END (37u + CUSTOM_CELEBRATIONS)
-static uint32_t s_custom_label_names[CUSTOM_CELEBRATIONS];
-static uint32_t s_custom_resource_names[CUSTOM_CELEBRATIONS];
+static char s_custom_label_text[CUSTOM_MAX][32];
+static char s_custom_resource_text[CUSTOM_MAX][64];
+static uint32_t s_custom_rows = (uint32_t)-1;
+static uint32_t s_custom_label_names[CUSTOM_MAX];
+static uint32_t s_custom_resource_names[CUSTOM_MAX];
 static uint32_t s_custom_selector_rows;
+
+static char *custom_trim(char *s)
+{
+    char *e;
+    while (*s == ' ' || *s == '\t') s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = 0;
+    return s;
+}
+
+static uint32_t custom_rows_count(void)
+{
+    FILE *f;
+    char line[256];
+    uint32_t n = 0, i;
+    if (s_custom_rows != (uint32_t)-1) return s_custom_rows;
+    f = fopen("custom-animations/celebrations.txt", "r");
+    if (f) {
+        while (n < CUSTOM_MAX && fgets(line, sizeof line, f)) {
+            char *hash = strchr(line, '#'), *eq, *label, *slot, *c;
+            int ok = 1;
+            if (hash) *hash = 0;
+            if ((eq = strrchr(line, '=')) == NULL) continue;
+            *eq = 0;
+            label = custom_trim(line);
+            slot = custom_trim(eq + 1);
+            if (!*label || strlen(label) >= sizeof s_custom_label_text[0] ||
+                strlen(slot) >= sizeof s_custom_resource_text[0] || strncmp(slot, "ANM_CELEBRATE_", 14) != 0) ok = 0;
+            for (c = slot; ok && *c; c++)
+                if (!((*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9') || *c == '_')) ok = 0;
+            for (c = label; ok && *c; c++)
+                if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7E) ok = 0;
+            if (!ok) {
+                fprintf(stderr, "[CELEBRATIONS] celebrations.txt: skipped a bad row \"%s\"\n", label);
+                continue;
+            }
+            snprintf(s_custom_label_text[n], sizeof s_custom_label_text[n], "%s", label);
+            snprintf(s_custom_resource_text[n], sizeof s_custom_resource_text[n], "%s", slot);
+            n++;
+        }
+        fclose(f);
+        fprintf(stderr, "[CELEBRATIONS] %u custom row(s) from custom-animations\\celebrations.txt\n", (unsigned)n);
+    } else {
+        for (i = 0; i < (uint32_t)(sizeof k_custom_labels / sizeof k_custom_labels[0]); i++, n++) {
+            snprintf(s_custom_label_text[n], sizeof s_custom_label_text[n], "%s", k_custom_labels[i]);
+            snprintf(s_custom_resource_text[n], sizeof s_custom_resource_text[n], "%s", k_custom_resources[i]);
+        }
+    }
+    s_custom_rows = n;
+    return n;
+}
 
 uint32_t nfl2k5_celebration_custom_count(void) { return CUSTOM_CELEBRATIONS; }
 
@@ -743,12 +803,12 @@ void nfl2k5_video_menu_install(void)
     s_heap_size = 1024u * 1024u;   /* each row keeps ~8 KB of value strings; Controls adds 24 rows */
     s_heap = xbox_HeapAlloc(s_heap_size, 16);
     if (!s_heap) { fprintf(stderr, "[VIDEOMENU] no guest memory\n"); return; }
-    s_custom_selector_rows = vm_alloc(CUSTOM_CELEBRATIONS * 12u);
+    s_custom_selector_rows = vm_alloc((CUSTOM_CELEBRATIONS ? CUSTOM_CELEBRATIONS : 1u) * 12u);
     if (!s_custom_selector_rows) { fprintf(stderr, "[VIDEOMENU] no celebration rows\n"); return; }
     for (i = 0; i < (int)CUSTOM_CELEBRATIONS; ++i) {
         uint32_t row = s_custom_selector_rows + (uint32_t)i * 12u;
-        s_custom_label_names[i] = vm_wstr(k_custom_labels[i]);
-        s_custom_resource_names[i] = vm_wstr(k_custom_resources[i]);
+        s_custom_label_names[i] = vm_wstr(s_custom_label_text[i]);
+        s_custom_resource_names[i] = vm_wstr(s_custom_resource_text[i]);
         MEM32(row) = 0;
         MEM32(row + 4u) = s_custom_resource_names[i];
         /* Same as retail row 2 (ANM_CELEBRATE_USER_34), the clip every
