@@ -263,12 +263,21 @@ static const char *s_ctl_labels[VM_MAX_ROWS];
 
 static const char *s_video_labels[VM_MAX_ROWS];
 static const char *s_mod_labels[VM_MAX_ROWS];
-static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slickback" };
+/* Rows after the 37 retail celebrations. "Hands Out Cook" (from a dance
+ * video, custom-animations\tool\pose_keys_to_2k5.py) took the unused clip
+ * ANM_CELEBRATE_USER_L_25 in place, keeping its name, so its row names that
+ * clip (custom-animations\tool\install_same_name.py). */
+static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slickback", "Hands Out Cook" };
 static const char *const k_custom_resources[] = { "ANM_CUSTOM_GRIDDY_01", "ANM_CUSTOM_SLIDE_001",
-                                                  "ANM_CUSTOM_STANK_001", "ANM_CUSTOM_SLICKBACK1" };
-static uint32_t s_custom_label_names[4];
-static uint32_t s_custom_resource_names[4];
+                                                  "ANM_CUSTOM_STANK_001", "ANM_CUSTOM_SLICKBACK1",
+                                                  "ANM_CELEBRATE_USER_L_25" };
+#define CUSTOM_CELEBRATIONS ((uint32_t)(sizeof k_custom_labels / sizeof k_custom_labels[0]))
+#define CUSTOM_END (37u + CUSTOM_CELEBRATIONS)
+static uint32_t s_custom_label_names[CUSTOM_CELEBRATIONS];
+static uint32_t s_custom_resource_names[CUSTOM_CELEBRATIONS];
 static uint32_t s_custom_selector_rows;
+
+uint32_t nfl2k5_celebration_custom_count(void) { return CUSTOM_CELEBRATIONS; }
 
 uint32_t nfl2k5_celebration_label(uint32_t index)
 {
@@ -276,17 +285,17 @@ uint32_t nfl2k5_celebration_label(uint32_t index)
     if (logs++ < 16)
         fprintf(stderr, "[CELEBRATIONS] label index=%u ptr=%08X first=%04X\n",
                 (unsigned)index,
-                (unsigned)(index >= 37u && index < 41u ? s_custom_label_names[index - 37u] : 0),
-                (unsigned)(index >= 37u && index < 41u && s_custom_label_names[index - 37u]
+                (unsigned)(index >= 37u && index < CUSTOM_END ? s_custom_label_names[index - 37u] : 0),
+                (unsigned)(index >= 37u && index < CUSTOM_END && s_custom_label_names[index - 37u]
                     ? MEM16(s_custom_label_names[index - 37u]) : 0));
     if (index < 37u) return MEM32(0x005858D4u + index * 8u);
-    return index < 41u ? s_custom_label_names[index - 37u] : 0;
+    return index < CUSTOM_END ? s_custom_label_names[index - 37u] : 0;
 }
 
 uint32_t nfl2k5_celebration_selector_row(uint32_t index)
 {
     if (index < 37u) return 0x0050CFC8u + index * 12u;
-    return index < 41u ? s_custom_selector_rows + (index - 37u) * 12u : 0;
+    return index < CUSTOM_END ? s_custom_selector_rows + (index - 37u) * 12u : 0;
 }
 
 uint32_t nfl2k5_celebration_resource(uint32_t index)
@@ -326,9 +335,80 @@ int nfl2k5_team_force_duo(void)
     return force;
 }
 
+/* Custom solo celebrations that take an unused retail clip's slot (keeping its
+ * name) live in a copy of the celebration bank, never in the disc files:
+ * <disc dir>\VC_53450030.celebrations\VC_53450030\ holds that bank as 3 and
+ * hard links to the other banks (custom-animations\tool\install_same_name.py
+ * in the old tree writes it). When the folder is complete, D:\VC_53450030
+ * reads from it, so original\vc_53450030 stays the clean retail disc a mod
+ * pack install verifies, and deleting the folder restores the retail clips.
+ * A mod pack's overlay still applies: it knows its banks by the path's tail
+ * "VC_53450030\<n>". Called at archive setup (nfl2k5_archive_extend) with
+ * map = 1. With NFL2K5_PRIVATE_PACKS (tests) it runs with map = 0 and the
+ * private folder links its banks from the returned folder instead (the first
+ * mapping of a name wins, so mapping both would hide the private one).
+ * Returns the folder, or NULL when it is not installed or incomplete.
+ * NFL2K5_NO_CUSTOM_BANK=1 skips it. */
+const WCHAR *nfl2k5_celebration_bank_dir(int map)
+{
+#ifdef _WIN32
+    extern BOOL xbox_translate_path(const char *xbox_path, WCHAR *host, DWORD n);
+    extern void xbox_path_map_disc_dir(const char *name, const char *host_dir);
+    static int done;
+    static WCHAR dir[MAX_PATH];
+    static const WCHAR *result;
+    WCHAR b0[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], *slash;
+    WIN32_FILE_ATTRIBUTE_DATA a, r;
+    char d8[MAX_PATH * 3];
+    int k;
+    if (done++) return result;
+    if (getenv("NFL2K5_NO_CUSTOM_BANK") && *getenv("NFL2K5_NO_CUSTOM_BANK") == '1') return NULL;
+    if (!xbox_translate_path("D:\\VC_53450030\\0", b0, MAX_PATH)) return NULL;
+    if ((slash = wcsrchr(b0, L'\\')) == NULL) return NULL;
+    *slash = 0;                                     /* ...\vc_53450030 */
+    if ((slash = wcsrchr(b0, L'\\')) == NULL) return NULL;
+    _snwprintf_s(dir, MAX_PATH, _TRUNCATE, L"%.*s\\VC_53450030.celebrations\\VC_53450030", (int)(slash - b0), b0);
+    _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\3", dir);
+    _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\3", b0);
+    if (!GetFileAttributesExW(dst, GetFileExInfoStandard, &a)) return NULL;     /* not installed */
+    if (!GetFileAttributesExW(src, GetFileExInfoStandard, &r) || a.nFileSizeLow != r.nFileSizeLow ||
+        a.nFileSizeHigh != r.nFileSizeHigh) {
+        fprintf(stderr, "[CELEBRATIONS] custom bank: 3 is not the retail bank's size; retail bank used\n");
+        return NULL;
+    }
+    for (k = 0; k < 16; k++) {                      /* the other banks: hard links, made if missing */
+        if (k == 3) continue;
+        _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%X", b0, k);
+        _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%X", dir, k);
+        if (GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES && !CreateHardLinkW(dst, src, NULL)) {
+            fprintf(stderr, "[CELEBRATIONS] custom bank: no link for bank %X (error %lu); retail bank used\n",
+                    k, (unsigned long)GetLastError());
+            return NULL;
+        }
+    }
+    {   /* the added-content pack G (rewritten in place each boot when its list changes) */
+        static const WCHAR *const extra[] = { L"G", L"G.list" };
+        for (k = 0; k < 2; k++) {
+            _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%s", b0, extra[k]);
+            _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%s", dir, extra[k]);
+            if (GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES && GetFileAttributesW(src) != INVALID_FILE_ATTRIBUTES)
+                CreateHardLinkW(dst, src, NULL);
+        }
+    }
+    WideCharToMultiByte(CP_UTF8, 0, dir, -1, d8, sizeof d8, NULL, NULL);
+    if (map) xbox_path_map_disc_dir("VC_53450030", d8);
+    fprintf(stderr, "[CELEBRATIONS] custom bank: %s%s\n", map ? "D:\\VC_53450030 -> " : "private archive links from ", d8);
+    result = dir;
+    return result;
+#else
+    (void)map;
+    return NULL;
+#endif
+}
+
 uint32_t nfl2k5_celebration_after_retail(uint32_t remaining)
 {
-    return remaining < 4u ? 37u + remaining : 41u;
+    return remaining < CUSTOM_CELEBRATIONS ? 37u + remaining : CUSTOM_END;
 }
 
 static VmScreen s_screens[] = {
@@ -618,9 +698,9 @@ void nfl2k5_video_menu_install(void)
     s_heap_size = 1024u * 1024u;   /* each row keeps ~8 KB of value strings; Controls adds 24 rows */
     s_heap = xbox_HeapAlloc(s_heap_size, 16);
     if (!s_heap) { fprintf(stderr, "[VIDEOMENU] no guest memory\n"); return; }
-    s_custom_selector_rows = vm_alloc(4u * 12u);
+    s_custom_selector_rows = vm_alloc(CUSTOM_CELEBRATIONS * 12u);
     if (!s_custom_selector_rows) { fprintf(stderr, "[VIDEOMENU] no celebration rows\n"); return; }
-    for (i = 0; i < 4; ++i) {
+    for (i = 0; i < (int)CUSTOM_CELEBRATIONS; ++i) {
         uint32_t row = s_custom_selector_rows + (uint32_t)i * 12u;
         s_custom_label_names[i] = vm_wstr(k_custom_labels[i]);
         s_custom_resource_names[i] = vm_wstr(k_custom_resources[i]);
@@ -720,6 +800,6 @@ void nfl2k5_video_menu_install(void)
         fprintf(stderr, "[VIDEOMENU] Extras menu %08X: removed %d, Mods row %d\n",
                 (unsigned)extras, removed, extras ? vm_add_link(extras, mods, vm_wstr("Mods")) : 0);
     }
-    fprintf(stderr, "[VIDEOMENU] Video Settings %08X, Presentation %08X, Mod Packs %08X, Celebrations 37-40, %u bytes\n",
-            (unsigned)video, (unsigned)pres, (unsigned)mods, (unsigned)s_heap_used);
+    fprintf(stderr, "[VIDEOMENU] Video Settings %08X, Presentation %08X, Mod Packs %08X, Celebrations 37-%u, %u bytes\n",
+            (unsigned)video, (unsigned)pres, (unsigned)mods, (unsigned)(CUSTOM_END - 1u), (unsigned)s_heap_used);
 }

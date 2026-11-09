@@ -438,6 +438,14 @@ void nfl2k5_archive_extend(void)
     uint32_t blocks = 0, count = MEM32(0xA764F8), packs = MEM32(0xA76500), table = MEM32(0xA76594);
     uint32_t start = 0, i, nt;
     tf_host_char packw[MAX_PATH];
+#ifdef _WIN32
+    {   /* custom celebrations' bank folder, if installed (src/nfl2k5_video_menu.c);
+         * with NFL2K5_PRIVATE_PACKS the private folder below links from it instead */
+        extern const WCHAR *nfl2k5_celebration_bank_dir(int map);
+        const char *pv = getenv("NFL2K5_PRIVATE_PACKS");
+        nfl2k5_celebration_bank_dir(!(pv && *pv == '1'));
+    }
+#endif
     if (s_n < 0) scan();
     if (packs >= 36 || !table) return;
     for (k = 0; k < s_n; k++) {
@@ -551,7 +559,9 @@ void nfl2k5_archive_extend(void)
                 CreateDirectoryW(dir, NULL);
             }
             for (k2 = 0; k2 < 16 && ok; k2++) {
-                _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%X", b0, k2);
+                extern const WCHAR *nfl2k5_celebration_bank_dir(int map);
+                const WCHAR *cb = nfl2k5_celebration_bank_dir(0);   /* custom celebrations' bank, if installed */
+                _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%X", cb ? cb : b0, k2);
                 _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%X", dir, k2);
                 if (GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES && !CreateHardLinkW(dst, src, NULL)) ok = 0;
             }

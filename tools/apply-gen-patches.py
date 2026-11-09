@@ -95,8 +95,9 @@ PATCHES = [
     ("CELEBRATION_VISIBLE_CUSTOM", "sub_00369650", "eax = 0x25;", "after", """\
     { extern uint32_t nfl2k5_celebration_after_retail(uint32_t); eax = nfl2k5_celebration_after_retail(nfl2k5_custom_visible_remaining); }
 """),
-    ("CELEBRATION_COUNT_CUSTOM", "sub_00369A50", "eax = edi;", "before", """\
-    edi += 4u;
+    # the custom rows' count comes from src/nfl2k5_video_menu.c (was a fixed 4)
+    ("CELEBRATION_COUNT_CUSTOM_N", "sub_00369A50", "eax = edi;", "before", """\
+    { extern uint32_t nfl2k5_celebration_custom_count(void); edi += nfl2k5_celebration_custom_count(); }
 """),
     ("CELEBRATION_LABEL_PROFILE", "sub_00369A00", "eax = MEM32(eax * 8 + 0x5858D4);", "before", """\
     uint32_t nfl2k5_custom_label_profile_index = eax;
@@ -1085,6 +1086,7 @@ def find_function(files, func):
 # Patches replaced by others: (id, function, code). Their block (marker line and
 # exactly this code) is taken out again, so a renamed patch never runs twice.
 RETIRED = [
+    ("CELEBRATION_COUNT_CUSTOM", "sub_00369A50", "    edi += 4u;\n"),
     ("SAVE_ENUM_CAP_15", "sub_0003A950", """\
     if (ecx == 0x00A7DF38u && eax > 15u) {
         static int nfl2k5_save_cap_logged;

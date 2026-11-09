@@ -32665,8 +32665,8 @@ loc_00369A6C: ;
     if (CMP_LE(_fas, _fbs)) goto loc_00369A60; /* jle: less or equal (signed <=) */
 
 loc_00369A77: ;
-    /* NFL2K5-GENPATCH:CELEBRATION_COUNT_CUSTOM */
-    edi += 4u;
+    /* NFL2K5-GENPATCH:CELEBRATION_COUNT_CUSTOM_N */
+    { extern uint32_t nfl2k5_celebration_custom_count(void); edi += nfl2k5_celebration_custom_count(); }
     eax = edi;
     POP32(esp, edi);
     POP32(esp, esi);
