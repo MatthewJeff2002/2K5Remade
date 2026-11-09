@@ -263,11 +263,11 @@ static const char *s_ctl_labels[VM_MAX_ROWS];
 
 static const char *s_video_labels[VM_MAX_ROWS];
 static const char *s_mod_labels[VM_MAX_ROWS];
-/* Rows after the 37 retail celebrations. "Hands Out Cook" (from a dance
- * video, custom-animations\tool\pose_keys_to_2k5.py) took the unused clip
- * ANM_CELEBRATE_USER_L_25 in place, keeping its name, so its row names that
+/* Rows after the 37 retail celebrations. "Carnell Stomp" (the dance by Carnell
+ * Nichols, hand-keyed: custom-animations\tool\carnell_stomp.py) took the unused
+ * clip ANM_CELEBRATE_USER_L_25 in place, keeping its name, so its row names that
  * clip (custom-animations\tool\install_same_name.py). */
-static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slickback", "Hands Out Cook" };
+static const char *const k_custom_labels[] = { "Griddy", "Slide", "Stank", "Slickback", "Carnell Stomp" };
 static const char *const k_custom_resources[] = { "ANM_CUSTOM_GRIDDY_01", "ANM_CUSTOM_SLIDE_001",
                                                   "ANM_CUSTOM_STANK_001", "ANM_CUSTOM_SLICKBACK1",
                                                   "ANM_CELEBRATE_USER_L_25" };
