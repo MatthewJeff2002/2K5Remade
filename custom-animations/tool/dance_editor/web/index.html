@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NFL 2K5 Dance Editor</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand">NFL 2K5 <b>Dance Editor</b></div>
+  <div class="dancename"><span id="danceTitle">-</span><span id="dirty"></span></div>
+  <div class="hbtns">
+    <button id="bOpen" title="Open a dance or a saved project">Open</button>
+    <button id="bNew" title="Start a new dance">New</button>
+    <button id="bSave" title="Save the project (Ctrl+S)">Save</button>
+    <button id="bSaveAs" title="Save under a new name">Save as</button>
+    <span class="sep"></span>
+    <button id="bUndo" title="Undo (Ctrl+Z)">Undo</button>
+    <button id="bRedo" title="Redo (Ctrl+Y)">Redo</button>
+    <span class="sep"></span>
+    <button id="bInstallTop" class="go" title="Build the clip and put it in the game">Install to game</button>
+    <button id="bHelp" class="help" title="How to use the editor (F1)">? Help</button>
+  </div>
+</header>
+
+<main>
+  <section id="viewWrap">
+    <div id="viewport"></div>
+    <div class="vbar left">
+      <span class="lbl">Camera</span>
+      <button data-cam="front">Front</button><button data-cam="side">Side</button><button data-cam="back">Back</button><button data-cam="top">Top</button><button data-cam="orbit">3/4</button>
+      <label class="chk" title="Keep the camera on the dancer when he moves"><input type="checkbox" id="follow"> Follow</label>
+    </div>
+    <div class="vbar right">
+      <span class="lbl">Tool</span>
+      <button id="mRotate" class="on" title="Click a body part, drag the rings to turn it (R)">Rotate part</button>
+      <button id="mMove" title="Drag hands, feet or hips to place them; the arm or leg follows (G)">Move hands/feet</button>
+    </div>
+    <div class="vhint" id="vhint">Click a body part to pick it. Drag empty space to orbit, wheel to zoom, right-drag to pan.</div>
+  </section>
+
+  <aside id="side">
+    <details open id="cardVideo"><summary>Reference video</summary>
+      <div class="videobox"><video id="video" muted playsinline preload="auto"></video><div id="novideo">No video. Pick one below.</div></div>
+      <div class="row"><select id="videoSel"></select><label class="filebtn">File...<input type="file" id="videoFile" accept="video/*"></label></div>
+      <div class="row">
+        <label title="How many times slower than real speed the video is (the slowed tutorial is about 1.9)">Video is <input type="number" id="vScale" step="0.05" min="0.1" max="10" value="1.9">x slow</label>
+        <label title="Video time (seconds) at the dance's first frame">Start <input type="number" id="vOffset" step="0.05" value="0"> s</label>
+      </div>
+      <div class="row">
+        <label class="chk" title="Follow the video timing that came with this dance (Carnell Stomp has one)"><input type="checkbox" id="vMap"> Use the dance's own video timing</label>
+      </div>
+      <div class="row">
+        <label class="chk" title="Untick to scrub the video by itself; then press Match"><input type="checkbox" id="vLinked" checked> Linked to timeline</label>
+        <button id="vMatch" title="Untick Linked, find the matching moment in the video, then press this">Match video here</button>
+      </div>
+    </details>
+
+    <details open id="cardPart"><summary>Selected part <span id="partName" class="pill">none</span></summary>
+      <div id="partBody">
+        <div class="muted">Click a body part in the 3D view or a row in the timeline.</div>
+      </div>
+    </details>
+
+    <details open><summary>Pose tools</summary>
+      <div class="row wrap">
+        <label title="How far an edit blends into the frames around it">Edits blend over
+          <select id="spread"><option value="2">0.13 s</option><option value="4">0.27 s</option><option value="6" selected>0.4 s</option><option value="10">0.67 s</option><option value="15">1 s</option><option value="0">whole dance</option></select></label>
+      </div>
+      <div class="row wrap">
+        <button id="bKeyPose" title="Put a key on every part at this frame">Key whole pose</button>
+        <button id="bCopyPose" title="Copy the body's pose at this frame">Copy pose</button>
+        <button id="bPastePose" title="Make this frame look like the copied pose">Paste pose</button>
+      </div>
+      <div class="row wrap">
+        <button id="bMirrorPose" title="Swap left and right for this moment">Mirror pose (this frame)</button>
+        <button id="bMirrorAll" title="Swap left and right for the whole dance">Mirror whole dance</button>
+      </div>
+    </details>
+
+    <details open><summary>Feet on the floor</summary>
+      <div class="row wrap">
+        <button id="bLockL" title="Pin the left foot to the floor (loop range, or the next 10 frames)">Lock left foot</button>
+        <button id="bLockR" title="Pin the right foot to the floor (loop range, or the next 10 frames)">Lock right foot</button>
+        <button id="bAutoPlant" title="Find the frames where each foot is planted and keep it there">Auto-plant feet</button>
+      </div>
+      <div id="lockList" class="locklist"></div>
+    </details>
+
+    <details open><summary>Loosen it up</summary>
+      <div class="sliders" id="modSliders"></div>
+      <div class="row"><button id="bModsReset">Reset all to 1</button></div>
+    </details>
+
+    <details open id="cardInstall"><summary>Put it in the game</summary>
+      <div class="row"><label>Menu name <input type="text" id="iLabel" maxlength="31"></label></div>
+      <div class="row"><label>Clip slot <select id="iSlot"></select></label></div>
+      <div class="meter"><div id="meterBar"></div></div>
+      <div class="muted" id="meterText"></div>
+      <div class="row"><button id="bInstall" class="go big">Install to game</button></div>
+      <div id="installMsg" class="msg"></div>
+    </details>
+  </aside>
+</main>
+
+<footer>
+  <div class="transport">
+    <button id="tStart" title="First frame (Home)">|&lt;</button>
+    <button id="tPrev" title="Previous frame (Left)">&lt;</button>
+    <button id="tPlay" class="play" title="Play / pause (Space)">Play</button>
+    <button id="tNext" title="Next frame (Right)">&gt;</button>
+    <span class="frame">Frame <input type="number" id="tFrame" min="0" value="0"> / <span id="tLast">0</span> <span id="tTime" class="muted"></span></span>
+    <span class="sep"></span>
+    <label class="chk" title="Play only between the loop marks (shift-drag on the timeline top bar to set them)"><input type="checkbox" id="tLoop"> Loop range</label>
+    <button id="tLoopA" title="Loop starts here ([)">[ start</button>
+    <button id="tLoopB" title="Loop ends here (])">end ]</button>
+    <span class="sep"></span>
+    <button id="kAdd" title="Key the selected part at this frame (K)">+ Key</button>
+    <button id="kDel" title="Delete the selected keys (Delete)">Delete keys</button>
+    <button id="kCopy" title="Copy the selected keys (Ctrl+C)">Copy</button>
+    <button id="kPaste" title="Paste the copied keys at this frame (Ctrl+V)">Paste</button>
+    <span class="sep"></span>
+    <label class="chk" title="Slow down at the start of the next move"><input type="checkbox" id="kEaseOut"> Ease out</label>
+    <label class="chk" title="Slow down coming into this key"><input type="checkbox" id="kEaseIn"> Ease in</label>
+    <label class="chk" title="Hold this pose until the next key (no blend)"><input type="checkbox" id="kHold"> Hold</label>
+    <span class="grow"></span>
+    <span id="status" class="status"></span>
+  </div>
+  <div class="tlwrap"><canvas id="tl"></canvas></div>
+</footer>
+
+<div id="modal" class="modal hidden"><div class="mbox"><div class="mhead"><span id="mTitle"></span><button id="mClose">x</button></div><div id="mBody"></div></div></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
