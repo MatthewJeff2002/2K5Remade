@@ -1,4 +1,4 @@
-﻿"""NFL 2K5 Dance Editor: a local web app for making and tuning celebration
+"""NFL 2K5 Dance Editor: a local web app for making and tuning celebration
 dances and putting them straight into the game.
 
     python server.py [--root E:\\2K5Remade] [--port 8765] [--no-browser]
