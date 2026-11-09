@@ -406,6 +406,47 @@ const WCHAR *nfl2k5_celebration_bank_dir(int map)
 #endif
 }
 
+/* A mod pack's overlay (kernel_overlay.c) reads the bytes it keeps from the
+ * retail files at <disc root>\<rel>, its own path, not through the D:\VC_53450030
+ * mapping above. SOFTDRINK keeps the whole celebration bank from the retail
+ * bank 3, so with the pack on, a custom clip's slot played the retail clip
+ * it replaced (ANM_CELEBRATE_USER_L_25 is a run-and-flip: "he's doing
+ * flips"). When the custom bank is installed, the overlay gets the folder
+ * above it as its disc root instead: <disc dir>\VC_53450030.celebrations\ with
+ * hard links to default.xbe, update.xbe and dashupdate.xbe (made if missing)
+ * and the bank folder as its vc_53450030. Returns game_dir when not installed. */
+const char *nfl2k5_celebration_disc_root(const char *game_dir)
+{
+#ifdef _WIN32
+    static char root8[MAX_PATH * 3];
+    static const WCHAR *const xbes[] = { L"default.xbe", L"update.xbe", L"dashupdate.xbe" };
+    WCHAR root[MAX_PATH], gd[MAX_PATH], src[MAX_PATH], dst[MAX_PATH], *slash;
+    const char *pv = getenv("NFL2K5_PRIVATE_PACKS");
+    const WCHAR *bank = nfl2k5_celebration_bank_dir(!(pv && *pv == '1'));
+    int k;
+    if (!bank || (pv && *pv == '1')) return game_dir;     /* private test copies keep the retail root */
+    _snwprintf_s(root, MAX_PATH, _TRUNCATE, L"%s", bank);
+    if ((slash = wcsrchr(root, L'\\')) == NULL) return game_dir;
+    *slash = 0;                                                       /* ...\VC_53450030.celebrations */
+    MultiByteToWideChar(CP_UTF8, 0, game_dir, -1, gd, MAX_PATH);
+    for (k = 0; k < 3; k++) {
+        _snwprintf_s(src, MAX_PATH, _TRUNCATE, L"%s\\%s", gd, xbes[k]);
+        _snwprintf_s(dst, MAX_PATH, _TRUNCATE, L"%s\\%s", root, xbes[k]);
+        if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(dst) == INVALID_FILE_ATTRIBUTES && !CreateHardLinkW(dst, src, NULL)) {
+            fprintf(stderr, "[CELEBRATIONS] custom bank: no link for %S (error %lu); mod pack reads the retail bank\n",
+                    xbes[k], (unsigned long)GetLastError());
+            return game_dir;
+        }
+    }
+    WideCharToMultiByte(CP_UTF8, 0, root, -1, root8, sizeof root8, NULL, NULL);
+    fprintf(stderr, "[CELEBRATIONS] custom bank: mod pack overlay reads its retail files from %s\n", root8);
+    return root8;
+#else
+    return game_dir;
+#endif
+}
+
 uint32_t nfl2k5_celebration_after_retail(uint32_t remaining)
 {
     return remaining < CUSTOM_CELEBRATIONS ? 37u + remaining : CUSTOM_END;

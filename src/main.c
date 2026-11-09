@@ -1920,8 +1920,11 @@ int main(int argc, char **argv)
 
     {
         const char *pack = getenv("NFL2K5_PACK");
-        if (pack && *pack)
-            xbox_overlay_load(pack, game_dir);
+        if (pack && *pack) {
+            /* custom celebrations: the overlay reads its retail bytes from the custom bank's root */
+            extern const char *nfl2k5_celebration_disc_root(const char *game_dir);
+            xbox_overlay_load(pack, nfl2k5_celebration_disc_root(game_dir));
+        }
     }
 
     /* M4 halftime-hang study: gen patches WALK_DIAG_* in sub_000561F0 */
