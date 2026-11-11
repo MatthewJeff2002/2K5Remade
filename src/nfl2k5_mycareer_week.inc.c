@@ -1614,7 +1614,9 @@ static void panel_text(void)
         tx(k_reporters[s_w.reporter][0], 85.0f, 424.0f, 0xFFFFFFFFu);
         tx(k_reporters[s_w.reporter][1], 85.0f, 441.0f, 0xFFB0B0B0u);
         if (s_w.done) {
-            tx(pr ? "That's all. Thanks, everybody." : "Thanks for your time. Congratulations.", 385.0f, qy, 0xFFFFFFFFu);
+            tx(pr ? "That's all. Thanks, everybody."
+                  : s_w.pg.won > 0 ? "Thanks for your time. Congratulations on the win."
+                  : s_w.pg.won < 0 ? "Thanks for your time. Tough one today." : "Thanks for your time. Hard-fought tie.", 385.0f, qy, 0xFFFFFFFFu);
             tx("|CROSS| Continue", 385.0f, 430.0f, 0xFFC0C0C0u);
         } else if (s_w.phase == 0) {
             snprintf(b, sizeof b, "%.*s", chars, a->q);
