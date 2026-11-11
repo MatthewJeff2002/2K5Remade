@@ -20,7 +20,7 @@
 
 #define RV_TRACK   12        /* rivals and candidates tracked */
 #define RV_ACTIVE  5         /* shown as rivals */
-#define RV_START   25        /* heat that makes a candidate a rival */
+#define RV_START   20        /* heat that makes a candidate a rival (two big plays in one game) */
 #define RV_END     8         /* an active rivalry below this ends */
 #define RV_MAXHEAT 100
 #define RV_NEWS    12
@@ -97,6 +97,7 @@ typedef struct {
     int dominated;           /* he beat you up */
     int torched;             /* you torched him */
     char moment[100];        /* the line for his card (what he did / what you did) */
+    char head[100];          /* the same as a headline, third person (empty: no headline) */
 } RvEvent;
 
 /* a press-room question about a rival: the glue maps it to its own question format */

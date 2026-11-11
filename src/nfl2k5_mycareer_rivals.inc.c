@@ -139,8 +139,24 @@ static const char *rv_pos_name(int p)
     return p >= 0 && p < 17 ? k[p] : "";
 }
 
+/* replace every whole word `w` in s with `with` */
+static void rv_word(char *s, size_t n, const char *w, const char *with)
+{
+    size_t wl = strlen(w), i = 0, o = 0;
+    char out[160];
+    while (s[i] && o + 1 < sizeof out) {
+        if (!strncmp(s + i, w, wl) && (i == 0 || s[i - 1] == ' ') && !isalpha((unsigned char)s[i + wl])) {
+            size_t k;
+            for (k = 0; with[k] && o + 1 < sizeof out; k++) out[o++] = with[k];
+            i += wl;
+        } else out[o++] = s[i++];
+    }
+    out[o] = 0;
+    snprintf(s, n, "%s", out);
+}
+
 /* What one opposing player's game meant against the MyPlayer (group g, his stats me). */
-static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, int wk, RvEvent *e)
+static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, int wk, const char *me_name, const char *opp, RvEvent *e)
 {
     const float *d = p->d;
     int pg = w_group((unsigned)(p->pos > 16 ? 16 : p->pos)), def = pg == W_DL || pg == W_LB || pg == W_DB, n;
@@ -201,8 +217,27 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
     n = (int)strlen(b);
     (void)n;
     snprintf(e->moment, sizeof e->moment, "%s", b);
+    {   /* the headline: the same fact in the third person */
+        const char *m = strstr(b, ": ");
+        m = m ? m + 2 : b;
+        e->head[0] = 0;
+        if (!*m) return;
+        if (!strncmp(m, "you ", 4)) {                                       /* you torched him */
+            char his[48];
+            snprintf(his, sizeof his, "%s's", p->name);
+            snprintf(e->head, sizeof e->head, "%s %s", me_name, m + 4);
+            rv_word(e->head, sizeof e->head, "his", his);
+            rv_word(e->head, sizeof e->head, "him", p->name);
+            snprintf(e->head + strlen(e->head), sizeof e->head - strlen(e->head), " (%s)", opp);
+        } else {
+            char mine[48];
+            snprintf(mine, sizeof mine, "%s's", me_name);
+            snprintf(e->head, sizeof e->head, "%s (%s) %s", p->name, opp, m);
+            rv_word(e->head, sizeof e->head, "your", mine);
+            rv_word(e->head, sizeof e->head, "you", me_name);
+        }
+    }
 }
-
 /* the goal's stat line: true when met */
 static int rv_goal_met(const RvGoal *gl, const RvPl *p, const float *me, int my_result)
 {
@@ -277,7 +312,7 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
         RvEvent e;
         RvRival *r;
         if (!p->have) continue;
-        rv_events(g, p, me, sh, wk, &e);
+        rv_events(g, p, me, sh, wk, me_name, opp, &e);
         r = rv_find(&s_rv, p->key);
         if (e.heat <= 0 && !r) continue;
         if (e.heat <= 0) { e.heat = -3; snprintf(e.moment, sizeof e.moment, "Wk %d: a quiet day against you", wk); }
@@ -296,16 +331,12 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
                     if (v < 40) v = 40;
                     RV_LOG("  ratings: %s %s %u -> %d (record %08X +%02X)\n", p->name, k_rating[a], MEM8(p->rec + 0x36u + (uint32_t)a), v, p->rec, 0x36 + a);
                     MEM8(p->rec + 0x36u + (uint32_t)a) = (uint8_t)v;
-                    rv_news(&s_rv, sw, bump > 0 ? "%s's %s up a point after beating you. He is feeling it." : "%s's %s down a point after you beat him.",
+                    rv_news(&s_rv, sw, bump > 0 ? "Ratings: %s's %s up a point after beating you." : "Ratings: %s's %s down a point after you beat him.",
                             p->name, k_rating[a]);
                 }
             }
         }
-        if (e.dominated && e.heat >= 12)
-            rv_news(&s_rv, sw, "%s: %s (%s) %s vs %s.", outlet[(wk + hits) % 4], p->name, opp, strchr(e.moment, ':') ? strchr(e.moment, ':') + 2 : e.moment,
-                    me_name);
-        else if (e.torched)
-            rv_news(&s_rv, sw, "%s: %s owned the matchup with %s in Week %d.", outlet[(wk + hits) % 4], me_name, p->name, wk);
+        if (e.head[0] && ((e.dominated && e.heat >= 12) || e.torched)) rv_news(&s_rv, sw, "%s: %s.", outlet[(wk + hits) % 4], e.head);
         hits++;
     }
     /* the rivalry week's goals */
@@ -631,7 +662,7 @@ static void rivals_panel_text(void)
                 56, 320.0f, 140.0f, 20.0f, 3, 0xFFC0C0C0u);
         for (i = 0, n = 0; i < s_rv.n && n < 4; i++) {
             if (s_rv.r[i].heat <= 0) continue;
-            snprintf(b, sizeof b, "Watching: %s (%s, %s)  heat %d", s_rv.r[i].name, rv_pos_name(s_rv.r[i].pos), s_rv.r[i].team_name, s_rv.r[i].heat);
+            { const char *nk = strrchr(s_rv.r[i].team_name, ' '); snprintf(b, sizeof b, "Watching: %s (%s, %s)  heat %d", s_rv.r[i].name, rv_pos_name(s_rv.r[i].pos), nk ? nk + 1 : s_rv.r[i].team_name, s_rv.r[i].heat); }
             tx(b, 320.0f, 220.0f + 24.0f * (float)n++, 0xFF909090u);
         }
         tx("|CROSS| Back", 320.0f, 380.0f, 0xFFC0C0C0u);

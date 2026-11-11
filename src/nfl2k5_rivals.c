@@ -203,15 +203,15 @@ int rv_meeting(RvState *s, RvRival *r, int his_result, const RvEvent *e, int sw)
     else { r->ties++; r->streak = 0; }
     if (his_result > 0) {
         r->mood = RV_MOOD_COCKY;
-        if (e && e->dominated && r->bumps < 3) { bump = 1; r->bumps++; }
+        if (e && e->dominated && r->bumps < 3 && r->heat >= RV_START) { bump = 1; r->bumps++; }   /* rivals only */
     } else if (his_result < 0) {
         if (r->heat >= 45 || (e && e->torched && r->heat >= 30)) {
             r->mood = RV_MOOD_BITTER;
-            if (e && e->torched && r->bumps > -3) { bump = -1; r->bumps--; }
+            if (e && e->torched && r->bumps > -3 && was) { bump = -1; r->bumps--; }
         } else {
             r->mood = RV_MOOD_RESPECT;
             r->heat = clampi(r->heat - 10, 0, RV_MAXHEAT);
-            if (e && e->torched && r->bumps > -3) { bump = -1; r->bumps--; }
+            if (e && e->torched && r->bumps > -3 && was) { bump = -1; r->bumps--; }
         }
         if (was && r->streak <= -2 && r->heat < 30) {       /* you have his number: he tips his cap */
             r->mood = RV_MOOD_RESPECT;
