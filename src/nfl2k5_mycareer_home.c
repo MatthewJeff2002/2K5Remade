@@ -108,7 +108,7 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define SD_COACHES_N  32u
 
 enum { HS_DOOR, HS_MIRROR, HS_COMPUTER, HS_PHONE, HS_MENU, HOTS };
-enum { SCR_HUB, SCR_DOOR, SCR_PC, SCR_PHONE, SCR_MIRROR, SCR_FAC, SCR_CALL, SCREENS };
+enum { SCR_HUB, SCR_DOOR, SCR_PC, SCR_PHONE, SCR_MIRROR, SCR_FAC, SCR_CALL, SCR_PRESS, SCREENS };
 static const char *const k_tier_name[3] = { "Apartment", "House", "The Crib" };
 static const long long k_price[3] = { 0, 250000, 1000000 };
 static const char *const k_hot_name[HOTS] = { "Front Door", "Mirror", "Computer", "Phone", "Career Menu" };
@@ -124,6 +124,7 @@ static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS
     { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 }, { 0 } },
     { { "Open Practice", ACT_FAC, 0 }, { "Position Training", ACT_FAC, 0 }, { "Film Room", ACT_FAC, 0 }, { "Upgrade Attributes", ACT_FAC, 0 },
       { "Weight Room  (opening soon)", ACT_FAC, 0 } },
+    { { 0 } },
     { { 0 } },
 };
 #define PC_ROW_BANK 4
@@ -928,6 +929,12 @@ static void camera_init(void)
 #include "xbox_hostscene.h"
 static const XboxHostScene *week_stage(void);   /* a press room or sideline instead of the home */
 static void week_stage_guest(void);
+static void week_draw_3d(void);
+static void week_press_3d(void);
+static void week_hub_poll(void);
+static void press_people_start(void);
+static void press_people_draw(void);
+static int week_model_mode(void);
 
 static XboxHostScene s_room;
 static int s_hot_box[HOTS];                   /* the box each hotspot glows */
@@ -2074,6 +2081,7 @@ static void hub_frame(uint32_t fsm)
 {
     uint32_t edge;
     int h = s_h.hot;
+    week_hub_poll();
     if (week_panel() && !s_h.leaving) { camera_step(fsm, 0.0f); panel_frame(fsm); return; }
     if (s_h.shop) { camera_step(fsm, 0.0f); shop_frame(pad_edges()); return; }
     if (s_h.host && s_h.leaving) { camera_step(fsm, 0.0f); return; }
@@ -2202,9 +2210,8 @@ static void ev_draw(void)
     gcall(sub_0002AD80, s_h.camsave, 0);
     if (s_h.host) {
         const char *xf = getenv("NFL2K5_MC_HOME_CRIBXF");
-        host_draw_scene();
+        if (!week_model_mode()) host_draw_scene();
         if (!xf && !week_stage()) host_draw_items();
-        else if (week_stage()) week_stage_guest();       /* the game's own models in a stage (the podium) */
         /* Research (Crib furniture in the host room): the game draws the Crib scene with its
          * camera put where ours is. Crib units are centimetres; "sx sz ox oy oz" maps
          * crib = (s * host * 100) + o, so the Crib's own items can be lined up with our room. */
@@ -2606,6 +2613,17 @@ static void buy(void)
 
 static void mh_event(int scr, int msg, uint32_t fsm)
 {
+    if (scr == SCR_PRESS) {
+        switch (msg) {
+        case 4: { int i; s_h.shown = s_h.loaded; s_h.top = SCR_HUB; for (i = 0; i < 4; i++) s_h.pad_prev[i] = MEM32(PAD_WORDS + (uint32_t)i * 0x244u); press_people_start(); break; }
+        case 5: s_h.shown = 0; break;
+        case 6: hub_frame(fsm); break;
+        case 7: ev_draw(); break;
+        case 8: week_press_3d(); break;
+        case 9: press_people_draw(); break;
+        }
+        return;
+    }
     switch (msg) {
     case 1:
         if (scr == SCR_HUB) {
@@ -2637,6 +2655,7 @@ static void mh_event(int scr, int msg, uint32_t fsm)
         else camera_step(fsm, 0.22f);
         break;
     case 7: ev_draw(); break;
+    case 8: if (scr == SCR_HUB) week_draw_3d(); break;     /* the podium's model, in the game's 3D pass */
     }
 }
 
@@ -2869,7 +2888,7 @@ void nfl2k5_mc_home_install(void)
     for (r = 0; r < 0x2Cu; r += 4) MEM32(s_h.header[SCR_CALL] + r) = MEM32(CRIB_DESC + r);
     /* The lists: the template's list, flags 0x10 (Back pops, no backdrop). */
     for (i = SCR_DOOR; i < SCR_CALL; i++) {
-        static const int title_of[SCREENS] = { 0, HS_DOOR, HS_COMPUTER, HS_PHONE, HS_MIRROR, -1, 0 };
+        static const int title_of[SCREENS] = { 0, HS_DOOR, HS_COMPUTER, HS_PHONE, HS_MIRROR, -1, 0, 0 };
         int n = 0, k;
         uint32_t rows;
         while (n < ROWS && k_rows[i][n].label) n++;
@@ -2890,10 +2909,10 @@ void nfl2k5_mc_home_install(void)
         MEM32(rows + MH_ROW * (uint32_t)n) = 3;
     }
     for (i = 0; i < SCREENS; i++) {
-        static const int msgs[] = { 1, 2, 4, 5, 6, 7 };
-        uint32_t t = h_alloc(8u * 7u, 4);
+        static const int msgs[] = { 1, 2, 4, 5, 6, 7, 8 };
+        uint32_t t = h_alloc(8u * 8u, 4);
         int m;
-        for (m = 0; m < 6; m++) {
+        for (m = 0; m < 7; m++) {
             uint32_t list = h_alloc(0x48u, 4);
             MEM32(list) = 1;
             MEM32(list + 4u) = MH_FN_BASE + (uint32_t)i * 0x100u + (uint32_t)msgs[m] * 4u;
@@ -2901,6 +2920,27 @@ void nfl2k5_mc_home_install(void)
             MEM32(t + (uint32_t)m * 8u + 4u) = list;
         }
         MEM32(s_h.header[i] + 0x04) = t;
+    }
+    {   /* SCR_PRESS: a screen of the hub's kind whose create and destroy are the Edit Player page's
+         * (0x56F5D0 / 0x56F618: the player renderer, in the context the game expects) and whose 3D
+         * pass (message 8) is our room's trigger and then the page's own model draw (0x00343EE0) */
+        uint32_t t = h_alloc(8u * 8u, 4), l8 = h_alloc(0x24u * 4u, 4), n = 0;
+        int m;
+        for (r = 0; r < 0x2Cu; r += 4) MEM32(s_h.header[SCR_PRESS] + r) = MEM32(CRIB_DESC + r);
+        MEM32(t + n * 8u) = 1; MEM32(t + n * 8u + 4u) = 0x0056F5D0u; n++;
+        MEM32(t + n * 8u) = 2; MEM32(t + n * 8u + 4u) = 0x0056F618u; n++;
+        for (m = 0; m < 4; m++) {
+            static const int msgs[] = { 4, 5, 6, 7 };
+            uint32_t list = h_alloc(0x48u, 4);
+            MEM32(list) = 1;
+            MEM32(list + 4u) = MH_FN_BASE + (uint32_t)SCR_PRESS * 0x100u + (uint32_t)msgs[m] * 4u;
+            MEM32(t + n * 8u) = (uint32_t)msgs[m]; MEM32(t + n * 8u + 4u) = list; n++;
+        }
+        MEM32(l8) = 1; MEM32(l8 + 4u) = MH_FN_BASE + (uint32_t)SCR_PRESS * 0x100u + 8u * 4u;
+        MEM32(l8 + 0x24u) = 1; MEM32(l8 + 0x24u + 4u) = MH_FN_BASE + (uint32_t)SCR_PRESS * 0x100u + 9u * 4u;   /* then the models (ours, not the page's 0x00343EE0) */
+        MEM32(t + n * 8u) = 8; MEM32(t + n * 8u + 4u) = l8; n++;
+        MEM32(s_h.header[SCR_PRESS] + 0x04) = t;
+        MEM32(s_h.header[SCR_PRESS] + 0x00) = s_h.wstr[12];
     }
     MEM32(s_h.header[SCR_HUB] + 0x00) = s_h.title;
     MEM32(s_h.header[SCR_CALL] + 0x00) = s_h.wstr[13];

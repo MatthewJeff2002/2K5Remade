@@ -25,6 +25,17 @@
 
 extern int nfl2k5_guest_player_stat_scope(uint32_t player, uint32_t selector, uint32_t scope, double *out);
 extern int nfl2k5_guest_team_stat(uint32_t team, uint32_t selector, uint32_t scope, double *out);
+/* The player's own model at the podium (the game's Edit Player renderer, on a screen of ours
+ * whose create / destroy / model draw are that page's): on unless NFL2K5_MC_HOME_PODIUM_MODEL=0,
+ * which keeps the stand-in figure. */
+static int podium_model_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PODIUM_MODEL"); v = !(e && e[0] == '0'); }
+    return v;
+}
+static void press_screen_open(void);
+static void press_screen_close(void);
 static const char *const k_meter_name[METERS] = { "Coach Trust", "Teammate Chemistry", "Fan Support", "Player Happiness" };
 
 enum { P_NONE, P_STATUS, P_DRILLS, P_RESULT, P_UPGRADE, P_FILM, P_INTERVIEW, P_PRESSER, P_FACILITY };
@@ -176,6 +187,7 @@ static struct {
     int pending_result;            /* back from practice: show the session */
     int configured;                /* the practice's Scrimmage Settings were set up for the drill */
     char flash[96];                /* the last attempt's result, on the drill banner a few seconds */
+    int test_open;                 /* tests: open the sample press conference on the hub's next frame */
     DWORD flash_until;
     /* post-game */
     PostGame pg;
@@ -698,7 +710,7 @@ static void podium_model_stop(void);
 void nfl2k5_mc_home_service(void)
 {
     if (!s_h.on) return;
-    if (s_w.panel != P_PRESSER) podium_model_stop();
+
     {   /* tests only: NFL2K5_MC_HOME_TEST_QUARTER=<minutes> keeps the game's quarter length (0xE6000C,
          * read at match start) short, so a scripted MyCareer game reaches its final whistle */
         static int q = -1;
@@ -719,12 +731,7 @@ void nfl2k5_mc_home_service(void)
             next = GetTickCount() + 500u;
             if (GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES) {
                 DeleteFileA(f);
-                memset(&s_w.pg, 0, sizeof s_w.pg);
-                s_w.pg.valid = 1; s_w.pg.rec = me_rec(); s_w.pg.week = -5; s_w.pg.group = my_group();
-                s_w.pg.us = 24; s_w.pg.them = 17; s_w.pg.won = 1;
-                s_w.pg.v[0] = 18; s_w.pg.v[1] = 27; s_w.pg.v[2] = 241; s_w.pg.v[3] = 2; s_w.pg.v[4] = 1; s_w.pg.v[5] = 41;
-                snprintf(s_w.pg.opp, sizeof s_w.pg.opp, "Sample Opponents"); snprintf(s_w.pg.me, sizeof s_w.pg.me, "Home");
-                panel_open(P_PRESSER);
+                s_w.test_open = 1;
             }
         }
     }
@@ -739,6 +746,21 @@ void nfl2k5_mc_home_service(void)
                 nfl2k5_mc_home_game_final(MEM32(hs), MEM32(as));
         }
         prev = flow;
+    }
+}
+
+/* the hub's frame: a test press conference asked for by the pad poll opens here (a screen is pushed) */
+static void week_hub_poll(void)
+{
+    if (!s_w.test_open) return;
+    s_w.test_open = 0;
+    {
+                memset(&s_w.pg, 0, sizeof s_w.pg);
+                s_w.pg.valid = 1; s_w.pg.rec = me_rec(); s_w.pg.week = -5; s_w.pg.group = my_group();
+                s_w.pg.us = 24; s_w.pg.them = 17; s_w.pg.won = 1;
+                s_w.pg.v[0] = 18; s_w.pg.v[1] = 27; s_w.pg.v[2] = 241; s_w.pg.v[3] = 2; s_w.pg.v[4] = 1; s_w.pg.v[5] = 41;
+                snprintf(s_w.pg.opp, sizeof s_w.pg.opp, "Sample Opponents"); snprintf(s_w.pg.me, sizeof s_w.pg.me, "Home");
+                panel_open(P_PRESSER);
     }
 }
 
@@ -1159,7 +1181,7 @@ static void panel_open(int p)
     s_w.panel = p; s_w.pick = 0; s_w.top = 0; s_w.phase = 0; s_w.t = 0.0f; s_w.msg[0] = 0; s_w.done = 0;
     if (p == P_INTERVIEW || p == P_PRESSER) { s_w.qi = 0; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
     if (p == P_INTERVIEW) { memset(s_w.sum, 0, sizeof s_w.sum); interview_build(); }
-    if (p == P_PRESSER) presser_build();
+    if (p == P_PRESSER) { presser_build(); press_screen_open(); }
     if (p == P_FILM) { s_w.qi = 0; s_w.chosen = -1; if (!film_build()) snprintf(s_w.msg, sizeof s_w.msg, "No film yet: the schedule is not set."); }
     if (p != P_NONE) MH_LOG("panel %d\n", p);
 }
@@ -1229,7 +1251,7 @@ static int panel_frame(uint32_t fsm)
                 sound(SND_SELECT);
                 s_w.panel = P_NONE;
                 if (was == P_INTERVIEW && s_w.pg.valid) panel_open(P_PRESSER);     /* the presser follows */
-                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); }
+                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); press_screen_close(); }
             }
             break;
         }
@@ -1321,21 +1343,150 @@ static uint32_t shade(uint32_t argb, float k)
 
 /* the backdrop's texture: 1024 x 512, 8 x 8 tiles; a generic shield and a football in the team's
  * colours (no real league or sponsor marks); one per team colour pair, made once */
+/* ---- the team's own logo for the step-and-repeat ---------------------------------------- *
+ * The logo the game's menus show (logos.iff, ctx L"LOGOS", TXTR "logo_<code>_0", the one the
+ * coach call shows), read from guest memory when the press conference opens: an Xbox texture
+ * (+4 pixels, +8 palette, +0xC format, +0x10 size), decoded here to RGBA (R in the low byte).
+ * Nothing is written to disk. */
+#define LOGO_MAX 256
+static uint32_t s_logo[LOGO_MAX * LOGO_MAX];
+static int s_logo_w, s_logo_h, s_logo_ok, s_logo_bx, s_logo_by, s_logo_bw, s_logo_bh;   /* bx..: the drawn part (alpha) */
+static uint32_t s_logo_tries;
+static uint32_t gphys(uint32_t a) { a &= 0x7FFFFFFFu; return a >= 0x10000u && a < 0x04000000u ? a : 0; }
+static void g565(uint32_t v, uint8_t *o) { o[0] = (uint8_t)((v >> 11 & 31) * 255 / 31); o[1] = (uint8_t)((v >> 5 & 63) * 255 / 63); o[2] = (uint8_t)((v & 31) * 255 / 31); }
+static uint32_t swz(int x, int y, int w, int h)
+{   /* the Morton index of (x, y) in a w x h swizzled texture (bits interleaved while both run) */
+    uint32_t r = 0, bit = 1;
+    int d;
+    for (d = 1; d < w || d < h; d <<= 1) {
+        if (d < w) { if (x & d) r |= bit; bit <<= 1; }
+        if (d < h) { if (y & d) r |= bit; bit <<= 1; }
+    }
+    return r;
+}
+static int guest_tex_rgba(uint32_t tx, uint32_t *out, int maxw, int maxh, int *pw, int *ph)
+{
+    uint32_t pix, pal, fmt, sz, code;
+    int w, h, x, y, step;
+    if (!((tx >= 0x10000u && tx < 0x04000000u) || (tx >= 0x80010000u && tx < 0x84000000u))) return 0;
+    pix = (MEM32(tx + 4u) & 0x7FFFFFFFu) | (tx & 0x80000000u); pal = (MEM32(tx + 8u) & 0x7FFFFFFFu) | (tx & 0x80000000u);   /* in the texture's own window */ fmt = MEM32(tx + 0xCu); sz = MEM32(tx + 0x10u);
+    code = fmt >> 8 & 0xFFu;
+    if (!sz) { w = 1 << (fmt >> 20 & 15); h = 1 << (fmt >> 24 & 15); }
+    else { w = (int)(sz & 0xFFFu) + 1; h = (int)(sz >> 12 & 0xFFFu) + 1; }
+    fprintf(stderr, "[MCHOME] logo texture %08X: format %02X, %d x %d, pixels %08X\n", tx, code, w, h, pix);
+    if (!pix || w <= 0 || h <= 0 || w > 2048 || h > 2048) return 0;
+    step = 1;
+    while (w / step > maxw || h / step > maxh) step <<= 1;
+    *pw = w / step; *ph = h / step;
+    for (y = 0; y < *ph; y++)
+        for (x = 0; x < *pw; x++) {
+            int sx = x * step, sy = y * step;
+            uint8_t o[4] = { 0, 0, 0, 255 };
+            if (code == 0x06 || code == 0x07 || code == 0x12 || code == 0x1E) {        /* A8R8G8B8 / X8R8G8B8, swizzled or linear */
+                uint32_t i = (code == 0x12 || code == 0x1E) ? (uint32_t)(sy * w + sx) : swz(sx, sy, w, h);
+                uint32_t c = MEM32(pix + i * 4u);
+                o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c; o[3] = code == 0x07 || code == 0x1E ? 255 : (uint8_t)(c >> 24);
+            } else if (code == 0x04 || code == 0x05 || code == 0x02 || code == 0x11 || code == 0x1D) {   /* 16-bit */
+                uint32_t i = (code == 0x11 || code == 0x1D) ? (uint32_t)(sy * w + sx) : swz(sx, sy, w, h);
+                uint32_t c = MEM16(pix + i * 2u);
+                if (code == 0x05 || code == 0x11) g565(c, o);
+                else if (code == 0x02) { o[0] = (uint8_t)((c >> 10 & 31) * 255 / 31); o[1] = (uint8_t)((c >> 5 & 31) * 255 / 31); o[2] = (uint8_t)((c & 31) * 255 / 31); o[3] = c & 0x8000u ? 255 : 0; }
+                else { o[0] = (uint8_t)((c >> 8 & 15) * 17); o[1] = (uint8_t)((c >> 4 & 15) * 17); o[2] = (uint8_t)((c & 15) * 17); o[3] = (uint8_t)((c >> 12) * 17); }
+            } else if (code == 0x0B) {                                                   /* P8: the palette object's data at +4 */
+                uint32_t pd = (pal >= 0x10000u && pal < 0x04000000u) || (pal >= 0x80010000u && pal < 0x84000000u) ? pal : 0, c;   /* the IFF texture's +8: its palette's data (here right after the pixels) */
+                if (!pd) { static int told; if (!told++) fprintf(stderr, "[MCHOME] logo palette %08X: no data\n", pal); }
+                if (!pd) return 0;
+                c = MEM32(pd + 4u * MEM8(pix + swz(sx, sy, w, h)));
+                o[0] = (uint8_t)(c >> 16); o[1] = (uint8_t)(c >> 8); o[2] = (uint8_t)c; o[3] = (uint8_t)(c >> 24);
+            } else if (code == 0x0C || code == 0x0E || code == 0x0F) {                   /* DXT1 / 3 / 5 */
+                int bs = code == 0x0C ? 8 : 16, bw = (w + 3) / 4, k = (sy & 3) * 4 + (sx & 3);
+                uint32_t blk = pix + (uint32_t)(((sy / 4) * bw + sx / 4) * bs), cb = blk + (uint32_t)(bs - 8);
+                uint32_t c0 = MEM16(cb), c1 = MEM16(cb + 2u), sel = MEM32(cb + 4u) >> (2 * k) & 3u;
+                uint8_t a[4], b[4];
+                int j;
+                g565(c0, a); g565(c1, b);
+                if (sel == 0) memcpy(o, a, 3);
+                else if (sel == 1) memcpy(o, b, 3);
+                else if (c0 > c1 || bs == 16) for (j = 0; j < 3; j++) o[j] = (uint8_t)(sel == 2 ? (2 * a[j] + b[j]) / 3 : (a[j] + 2 * b[j]) / 3);
+                else if (sel == 2) for (j = 0; j < 3; j++) o[j] = (uint8_t)((a[j] + b[j]) / 2);
+                else o[3] = 0;
+                if (code == 0x0E) o[3] = (uint8_t)(((MEM8(blk + (uint32_t)(k / 2)) >> (4 * (k & 1))) & 15) * 17);
+                if (code == 0x0F) {
+                    uint32_t a0 = MEM8(blk), a1 = MEM8(blk + 1u), idx, bits = 0, hi;
+                    uint64_t all;
+                    for (j = 0; j < 4; j++) bits |= (uint32_t)MEM8(blk + 2u + (uint32_t)j) << (8 * j);
+                    hi = (uint32_t)MEM8(blk + 6u) | (uint32_t)MEM8(blk + 7u) << 8;
+                    all = (uint64_t)bits | (uint64_t)hi << 32;
+                    idx = (uint32_t)(all >> (3 * k) & 7u);
+                    if (idx == 0) o[3] = (uint8_t)a0; else if (idx == 1) o[3] = (uint8_t)a1;
+                    else if (a0 > a1) o[3] = (uint8_t)(((8 - idx) * a0 + (idx - 1) * a1) / 7);
+                    else o[3] = idx == 6 ? 0 : idx == 7 ? 255 : (uint8_t)(((6 - idx) * a0 + (idx - 1) * a1) / 5);
+                }
+            } else {
+                fprintf(stderr, "[MCHOME] logo texture format %02X not read\n", code);
+                return 0;
+            }
+            out[y * *pw + x] = (uint32_t)o[0] | (uint32_t)o[1] << 8 | (uint32_t)o[2] << 16 | (uint32_t)o[3] << 24;
+        }
+    return 1;
+}
+/* Asked on each press-room frame until it is in (logos.iff streams: the first ask starts it);
+ * 1 when it just arrived (the stage is built again with it). */
+static int press_logo_poll(void)
+{
+    char code[16], b[32];
+    int idx = -1;
+    uint32_t rec = me_rec(), slot, tx;
+    if (s_logo_ok || s_logo_tries > 600u || !rec) return 0;
+    s_logo_tries++;
+    slot = my_team(rec, &idx);
+    if (!slot) return 0;
+    wtoa(res_ptr(slot + 0x10Cu), code, sizeof code);
+    if (!code[0]) return 0;
+    snprintf(b, sizeof b, "logo_%s_0", code);
+    tx = find_tex(0x00E6BFB8u, b);
+    if (s_logo_tries == 1u || s_logo_tries == 300u) fprintf(stderr, "[MCHOME] press room: asking for the team's logo %s (ask %u): %08X\n", b, s_logo_tries, tx);
+    if (!tx) return 0;
+    if (!guest_tex_rgba(tx, s_logo, LOGO_MAX, LOGO_MAX, &s_logo_w, &s_logo_h)) { s_logo_tries = 601u; return 0; }
+    s_logo_ok = 1;
+    {   /* the drawn part: where alpha is over 1/8 */
+        int x, y, x0 = s_logo_w, y0 = s_logo_h, x1 = -1, y1 = -1;
+        for (y = 0; y < s_logo_h; y++)
+            for (x = 0; x < s_logo_w; x++)
+                if ((s_logo[y * s_logo_w + x] >> 24) > 32u) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+        if (x1 < x0) { x0 = 0; y0 = 0; x1 = s_logo_w - 1; y1 = s_logo_h - 1; }
+        s_logo_bx = x0; s_logo_by = y0; s_logo_bw = x1 - x0 + 1; s_logo_bh = y1 - y0 + 1;
+    }
+    fprintf(stderr, "[MCHOME] press room: the team's logo %s in after %u asks (%d x %d)\n", b, s_logo_tries, s_logo_w, s_logo_h);
+    return 1;
+}
+
 static int backdrop_mesh(uint32_t pri, uint32_t sec)
 {
     static uint32_t px[1024 * 512];
-    static struct { uint32_t pri, sec; int mesh; } made[4];
+    static struct { uint32_t pri, sec; int mesh, logo; } made[4];
     static int nmade;
     uint32_t bg = abgr(shade(pri, 0.55f)), band = abgr(sec), body = abgr(pri), white = 0xFFF0F0F0u;
     int x, y, k;
     float v[6 * 8];
-    for (k = 0; k < nmade; k++) if (made[k].pri == pri && made[k].sec == sec) return made[k].mesh;
+    for (k = 0; k < nmade; k++) if (made[k].pri == pri && made[k].sec == sec && made[k].logo == s_logo_ok) return made[k].mesh;
     for (y = 0; y < 512; y++)
         for (x = 0; x < 1024; x++) {
             int tx = x % 128, ty = y % 64, row = y / 64, alt = ((x / 128) + row) & 1;
             float u = (tx - 64.0f) / 64.0f, w = (ty - 32.0f) / 32.0f;       /* -1..1 in the tile */
             uint32_t c = bg;
-            if (!alt) {
+            if (!alt && s_logo_ok) {
+                /* the team's logo, fitted into the tile (112 x 56) keeping its shape, over the cloth */
+                float sc = fminf(116.0f / (float)s_logo_bw, 58.0f / (float)s_logo_bh);
+                int lw = (int)((float)s_logo_bw * sc), lh = (int)((float)s_logo_bh * sc);
+                int lx = tx - (128 - lw) / 2, ly = ty - (64 - lh) / 2;
+                if (lx >= 0 && lx < lw && ly >= 0 && ly < lh) {
+                    uint32_t s = s_logo[(s_logo_by + (int)((float)(lh - 1 - ly) / sc)) * s_logo_w + s_logo_bx + (int)((float)(lw - 1 - lx) / sc)];   /* the cloth's texture is turned half round */
+                    uint32_t a = s >> 24, ch, o = 0;
+                    for (ch = 0; ch < 24; ch += 8) o |= ((((s >> ch) & 255u) * a + ((c >> ch) & 255u) * (255u - a)) / 255u) << ch;
+                    c = 0xFF000000u | o;
+                }
+            } else if (!alt) {
                 /* a shield: flat top, curved point at the bottom; a band in the second colour, white edge */
                 float sw = 0.42f * (w < 0.2f ? 1.0f : sqrtf(fmaxf(0.0f, 1.0f - (w - 0.2f) / 0.75f)));
                 float au = fabsf(u);
@@ -1366,7 +1517,7 @@ static int backdrop_mesh(uint32_t pri, uint32_t sec)
         }
     }
     k = xbox_HostMeshAdd(v, 6, px, 1024, 512, HS_MAT_FABRIC);
-    if (nmade < 4) { made[nmade].pri = pri; made[nmade].sec = sec; made[nmade].mesh = k; nmade++; }
+    if (nmade < 4) { made[nmade].pri = pri; made[nmade].sec = sec; made[nmade].mesh = k; made[nmade].logo = s_logo_ok; nmade++; }
     fprintf(stderr, "[MCHOME] press room backdrop %08X/%08X: mesh %d\n", pri, sec, k);
     return k;
 }
@@ -1530,7 +1681,7 @@ static void stage_build(int kind)
                 in->mesh = m; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
             }
         }
-        if (!getenv("NFL2K5_MC_HOME_PODIUM_MODEL")) {          /* the stand-in until the real model draws safely */
+        if (!podium_model_on()) {          /* the stand-in until the real model draws safely */
             s_body0 = person(5.0f, 1.20f, 0, 0, pri & 0xFFFFFF, sec & 0xFFFFFF, 0xB07A54, 0x101010);
             s_body1 = s_stage.nmesh;
         } else s_body0 = s_body1 = -1;                            /* tests: the player's own model (press_player_draw) */
@@ -1614,7 +1765,15 @@ static void stage_build(int kind)
 #define PODIUM_X 5.0f
 #define PODIUM_Y 0.25f
 #define PODIUM_Z 1.15f
-#define MODEL_UNITS 39.37f                                /* inches a metre */
+#define MODEL_UNITS 100.0f                                /* the player models are in centimetres */
+/* the model's origin is its hips: their height above the stage, from the record's height (+0x2B,
+ * inches) at the usual leg proportion, 1 m when the record has none */
+static float model_hip(void)
+{
+    uint32_t rec = me_rec();
+    unsigned in = rec ? MEM8(rec + 0x2Bu) : 0;
+    return in >= 60 && in <= 90 ? 0.53f * (float)in * 0.0254f : 1.0f;
+}
 static uint32_t s_req;                                    /* the model request (0x20 bytes, guest) */
 /* The front end's player renderer is only up on the Edit Player pages: their create action
  * (0x56F5D0 -> sub_00346B90: the record's team and uniform, then sub_00091900 starts the renderer)
@@ -1647,7 +1806,7 @@ static void press_model_camera(int activate)
     int i;
     float e[3], a[3];
     for (i = 0; i < 3; i++) {
-        static const float P[3] = { PODIUM_X, PODIUM_Y, PODIUM_Z };
+        const float P[3] = { PODIUM_X, PODIUM_Y + model_hip(), PODIUM_Z };
         e[i] = (s_stage.eye[i] - P[i]) * MODEL_UNITS;
         a[i] = (s_stage.at[i] - P[i]) * MODEL_UNITS;
     }
@@ -1671,7 +1830,7 @@ static void press_player_draw(void)
 {
     uint32_t rec = me_rec(), model, keep[3], ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
     static int told;
-    if (!rec || s_w.panel != P_PRESSER || !getenv("NFL2K5_MC_HOME_PODIUM_MODEL")) return;   /* experimental (see above) */
+    if (!rec || s_w.panel != P_PRESSER || !podium_model_on() || 1) return;   /* superseded by the press screen */
     if (!s_req) { s_req = h_alloc(0x20u, 16); if (!s_req) return; }
     podium_model_start(rec);
     if (MEM32(0x00CB8820u)) { MEM32(0x00CB8820u) = 0; gcall(sub_00091320, 0, 0); }     /* as the page: a fresh list */
@@ -1718,6 +1877,7 @@ static void press_camera(void)
         break;
     case SHOT_PODIUM:
         e[0] = 5.8f; e[1] = 1.75f; e[2] = 5.2f; at[0] = 5.0f; at[1] = 1.4f; at[2] = 1.3f; fov = 30.0f;
+        if (podium_model_on()) { e[1] = 1.95f; at[1] = 1.62f; fov = 33.0f; }   /* the real model is life size, helmet on */
         break;
     default:
         e[0] = 5.0f; e[1] = 2.6f; e[2] = 7.9f; at[0] = 5.0f; at[1] = 1.3f; at[2] = 1.2f; fov = 52.0f;
@@ -1743,9 +1903,10 @@ static const XboxHostScene *week_stage(void)
     if (!s_h.host) return NULL;
     if (s_w.panel == P_PRESSER) {
         if (built_reporter != s_w.reporter) { s_stage_kind = STG_NONE; built_reporter = s_w.reporter; }
+        if (press_logo_poll()) s_stage_kind = STG_NONE;          /* the team's logo is in: the backdrop again */
         stage_build(STG_PRESS);
         press_camera();
-        if (getenv("NFL2K5_MC_HOME_PODIUM_MODEL") && me_rec()) press_model_camera(0);
+        if (podium_model_on() && me_rec()) press_model_camera(0);
     } else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
     else return NULL;
     s_stage.time = s_h.anim;
@@ -1753,6 +1914,232 @@ static const XboxHostScene *week_stage(void)
 }
 
 static void week_stage_guest(void) { if (s_w.panel == P_PRESSER) press_player_draw(); }
+
+/* The model mode: the press conference with the player's own model (NFL2K5_MC_HOME_PODIUM_MODEL).
+ * The Edit Player page draws its model on message 8, the game's 3D pass; drawing it in the UI
+ * draw (message 7) left freed command-buffer chunks in the list sub_000334E0 walks (0x86868686).
+ * So the room's trigger and the model go out on message 8, in that order, under our camera. */
+static int week_model_mode(void) { return s_h.host && s_w.panel == P_PRESSER && podium_model_on(); }
+static void week_draw_3d(void) { }
+static int s_press_pushed;
+/* SCR_PRESS's 3D pass, before the page's model draw (0x00343EE0, next in the same list): the page's
+ * model camera (0xCB8860) is put where our stage camera is, in the model's inches (the model
+ * stands at the origin), with the depth mapping for the room; the room's trigger goes out first. */
+/* Helmet on at the podium (NFL2K5_MC_HOME_HELMET=1); off by default (helmet_off_slots). */
+static int helmet_on(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_HELMET"); v = e && e[0] == '1'; }
+    return v;
+}
+
+static void week_press_3d(void)
+{
+    const float P[3] = { PODIUM_X, PODIUM_Y + model_hip(), PODIUM_Z };
+    float e[3], a[3];
+    int i;
+    static int lit;
+    if (!s_h.shown || !s_h.room) return;
+    for (i = 0; i < 3; i++) { e[i] = (s_stage.eye[i] - P[i]) * MODEL_UNITS; a[i] = (s_stage.at[i] - P[i]) * MODEL_UNITS; }
+    for (i = 0; i < 3; i++) { MEMF(s_h.eye + (uint32_t)i * 4u) = e[i]; MEMF(s_h.at + (uint32_t)i * 4u) = a[i]; }
+    MEMF(s_h.eye + 12u) = 1.0f; MEMF(s_h.at + 12u) = 1.0f;
+    (void)lit;
+    /* the page's camera becomes ours: press_model_camera (week_stage) keeps s_h.camobj on the stage's
+     * shot in the model's inches; a camera is plain data (the game saves and restores it by copy) */
+    press_model_camera(0);
+    { uint32_t o; for (o = 0; o < 0x2B0u; o += 4) MEM32(0x00CB8860u + o) = MEM32(s_h.camobj + o); }
+    MEM32(0x00CB8828u) = 0x00A52888u;                 /* the page's idle pose object */
+    gcall(sub_0002AD80, s_h.camsave, 0);
+    host_draw_scene();
+    gcall(sub_0002AC80, s_h.camsave, 0);
+    {
+        static int told;
+        if (!told++) fprintf(stderr, "[MCHOME] podium: the press screen's 3D pass: camera at %.0f %.0f %.0f cm from the hips (%.2f m up, height byte %u), model draw follows\n", e[0], e[1], e[2], model_hip(), me_rec() ? MEM8(me_rec() + 0x2Bu) : 0u);
+    }
+}
+
+/* Open / close the press screen around the press conference (model mode): the set-up the mirror
+ * does before the edit pages (sub_00346730's), then the push; the page's create runs on it. */
+static void press_screen_open(void)
+{
+    uint32_t rec = me_rec();
+    if (s_press_pushed || !rec || !week_model_mode()) return;
+    MEM32(0x00CB8B98u) = 0;
+    MEM32(0x00CB8B14u) = rec;
+    MEM32(0x00CB8820u) = 1;
+    MEM32(0x00CB8B10u) = 0;
+    MEM32(0x00CB8BA0u) = 1;
+    MEM32(0x00CB8B9Cu) = MEM8(rec + 0x35u);
+    gcall(sub_000F33C0, 0x00CB8BBCu, MAIN_FSM_EARLY);
+    MEM32(0x00CB8BA4u) = gcall(sub_000912E0, rec, 0) ? 1u : 0u;
+    MEM32(0x00CB8828u) = 0x00A52888u; MEM32(0x00CB882Cu) = 0;
+    gcall(sub_0006E390, MAIN_FSM_EARLY, s_h.header[SCR_PRESS]);
+    s_press_pushed = 1;
+    fprintf(stderr, "[MCHOME] podium: the press screen pushed (Edit Player create, record %08X)\n", rec);
+}
+/* More of the game's people in the room (tests: NFL2K5_MC_HOME_PRESS_PEOPLE=n, 1..6): the player
+ * renderer restarted with room for 1 + n models (the match uses the same renderer for 22), and
+ * after the page's own model, n of the player's teammates drawn in the front row, facing the
+ * podium, each with the page's idle pose and a world matrix of ours (sub_00343220's steps). */
+#define PRESS_PEOPLE_MAX 6
+static int press_people(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PRESS_PEOPLE"); v = e ? atoi(e) : 0; if (v < 0) v = 0; if (v > PRESS_PEOPLE_MAX) v = PRESS_PEOPLE_MAX; }
+    return v;
+}
+static uint32_t s_people_rec[PRESS_PEOPLE_MAX];
+static int s_people_n;
+static void press_people_start(void)
+{
+    int ti = -1;
+    uint32_t me = me_rec(), team = me ? my_team(me, &ti) : 0;
+    int n = press_people(), i, cnt;
+    s_people_n = 0;
+    if (!n || !team) return;
+    cnt = (int)MEM32(team + 0x11Cu);
+    for (i = 0; i < cnt && i < 64 && s_people_n < n; i++) {
+        uint32_t r = MEM32(team + 4u * (uint32_t)i);
+        if (r >= 0x10000u && r < 0x04000000u && r != me) s_people_rec[s_people_n++] = r;
+    }
+    gcall(sub_00091930, 0, 0);
+    gcall(sub_00091900, (uint32_t)(1 + s_people_n), 0);
+    MEM32(0x00CB8820u) = 1;
+    fprintf(stderr, "[MCHOME] podium: the player renderer restarted for %d models ([B65274] %u)\n", 1 + s_people_n, MEM32(0x00B65274u));
+}
+/* The press screen's models, all in one batch of the player renderer (msg 9, after the room's
+ * trigger and our camera in msg 8): the player at the podium (model 0, facing the room) and, when
+ * asked (NFL2K5_MC_HOME_PRESS_PEOPLE), his teammates; each as sub_00343220 does it (the page's idle
+ * pose, a world matrix of ours). Between the renderer's per-model set-up (sub_000913B0, which shows
+ * the helmet's materials again every frame) and its draw (sub_000916F0) the helmet goes: each
+ * slot (table [0xB652D0], 0x54 bytes) holds its three scene objects at +0x14 / +0x18 / +0x1C, and
+ * 0xB6531C + v * 0x3E + k is the index of material k (the names at 0x4EEE68) in scene v; a
+ * material's +8 bit 0 hides it, along its +0x1C chain (sub_0008E3B0). */
+static int gaddr_ok(uint32_t a) { return (a >= 0x10000u && a < 0x04000000u) || (a >= 0x80010000u && a < 0x84000000u); }
+/* The head scene's own material names (hi_head, scene 2 of a slot) say what is helmet: HI_HELMET_*,
+ * HELMET_*_accessories, FACEMASK00..26, LOGO_helmet*, HI_faceshield*, NUMBER_helmet_*,
+ * HI_HELMET_flag, MOUTHPIECE*; under it SKIN_skull (shown once the helmet is off). The match is
+ * by name and cached per scene object, so a model whose scene changes is matched again. */
+static int helmet_mat_kind(uint32_t w)
+{
+    static const char *const pre[] = { "HI_HELMET", "HELMET_", "FACEMASK", "LOGO_HELMET", "HI_FACESHIELD", "NUMBER_HELMET", "MOUTHPIECE" };
+    char b[40];
+    int c, k;
+    for (c = 0; c < 39 && gaddr_ok(w) && MEM16(w + 2u * (uint32_t)c); c++) b[c] = (char)toupper(MEM16(w + 2u * (uint32_t)c) & 0x7F);
+    b[c] = 0;
+    if (!strcmp(b, "SKIN_SKULL")) return 2;
+    if (!strcmp(b, "SKIN_NECK")) return 3;
+    for (k = 0; k < (int)(sizeof pre / sizeof pre[0]); k++) if (!strncmp(b, pre[k], strlen(pre[k]))) return 1;
+    return 0;
+}
+static void helmet_off_slots(int nslots)
+{
+    enum { CACHE = 8, MAXM = 160 };
+    static struct { uint32_t obj; int n; uint32_t m[MAXM]; uint8_t kind[MAXM]; } cache[CACHE];
+    static int ncache;
+    uint32_t tbl = MEM32(0x00B652D0u);
+    int s, v, j, hid = 0;
+    if (helmet_on() || !gaddr_ok(tbl)) return;
+    for (s = 0; s < nslots; s++)
+        for (v = 0; v < 3; v++) {
+            uint32_t obj = MEM32(tbl + (uint32_t)s * 0x54u + 0x14u + 4u * (uint32_t)v), cnt, mats;
+            int c;
+            if (!gaddr_ok(obj)) continue;
+            for (c = 0; c < ncache && cache[c].obj != obj; c++) ;
+            if (c == ncache) {                                     /* a scene not seen yet: match its materials */
+                cnt = MEM32(obj + 0x1Cu); mats = MEM32(obj + 0x20u);
+                if (!gaddr_ok(mats) || cnt > 512u) continue;
+                c = ncache < CACHE ? ncache++ : CACHE - 1;
+                cache[c].obj = obj; cache[c].n = 0;
+                for (j = 0; j < (int)cnt && cache[c].n < MAXM; j++) {
+                    int k = helmet_mat_kind(MEM32(mats + (uint32_t)j * 0x80u));
+                    if (k) { cache[c].m[cache[c].n] = mats + (uint32_t)j * 0x80u; cache[c].kind[cache[c].n] = (uint8_t)k; cache[c].n++; }
+                }
+            }
+            {
+                uint32_t neck_tex = 0;
+                for (j = 0; j < cache[c].n; j++) if (cache[c].kind[j] == 3) neck_tex = MEM32(cache[c].m[j] + 0x30u);
+                for (j = 0; j < cache[c].n; j++) {
+                    if (cache[c].kind[j] == 1) { MEM32(cache[c].m[j] + 8u) |= 1u; hid++; }
+                    else if (cache[c].kind[j] == 2) {                  /* the skull under it, in the neck's skin (it has no texture of its own) */
+                        MEM32(cache[c].m[j] + 8u) &= ~1u;
+                        if (neck_tex) MEM32(cache[c].m[j] + 0x30u) = neck_tex;
+                    }
+                }
+            }
+        }
+    {
+        static int told;
+        if (!told++) fprintf(stderr, "[MCHOME] podium: helmet off (%d materials hidden over %d models, skull shown)\n", hid, nslots);
+    }
+}
+
+static void press_people_draw(void)
+{
+    static uint32_t req, fr;
+    uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp, keep = MEM32(0x00CB8B14u), sp = g_esp;
+    int i, drawn = 0;
+    if (!s_h.shown || !s_h.room || !me_rec()) return;
+    if (!req) { req = h_alloc(0x20u, 16); fr = h_alloc(0x200u, 16); if (!req || !fr) return; }
+    if (MEM32(0x00CB8820u)) { MEM32(0x00CB8820u) = 0; gcall(sub_00091320, 0, 0); }   /* as the page's draw does after its create */
+    MEM32(0x00CB8828u) = 0x00A52888u;                                                  /* the page's idle pose object */
+    gcall(sub_0002AD80, s_h.camsave, 0);
+    gcall(sub_0002AC80, 0x00CB8860u, 0);
+    for (i = -1; i < s_people_n; i++) {
+        uint32_t rec = i < 0 ? me_rec() : s_people_rec[i], model, k, mtx = fr, buf = fr + 0x40u;
+        const int on_stage = i >= 0 && getenv("NFL2K5_MC_HOME_PEOPLE_STAGE") != NULL;   /* research: beside the podium, facing the room */
+        float x = PODIUM_X, z = PODIUM_Z, floor_y = PODIUM_Y, dy;
+        int facing_room = 1;
+        if (i >= 0) {
+            x = 2.25f + 1.1f * (float)(i % 6); z = 4.0f; floor_y = 0.0f; facing_room = 0;
+            if (on_stage) { static const float sx[6] = { 2.2f, 3.3f, 6.7f, 7.8f, 1.6f, 8.4f }; x = sx[i]; z = 1.3f; floor_y = PODIUM_Y; facing_room = 1; }
+        }
+        for (k = 0; k < 0x20u; k += 4) MEM32(req + k) = 0;
+        MEM32(req) = rec;
+        MEM32(req + 0x10u) = 0x05000000u | (MEM32(0x00CB8BB0u) << 27);
+        MEM32(req + 0x14u) = MEM32(0x00CB882Cu);
+        model = gcall(sub_00091800, req, 0);
+        if (!model) break;
+        MEM32(0x00CB8B14u) = rec;
+        PUSH32(g_esp, buf); PUSH32(g_esp, 0x0051CD70u); PUSH32(g_esp, MEM32(0x00CB882Cu));
+        gcall(sub_000DF700, MEM32(0x00CB8828u), 0x01FFFFFFu); g_esp = sp;
+        gcall(sub_00091890, buf, 0);
+        PUSH32(g_esp, MEM32(0x00CB882Cu));
+        gcall(sub_000DF2F0, MEM32(0x00CB8828u), 0); g_esp = sp;
+        dy = (float)g_fp_stack[g_fp_top] - MEMF(0x004E5CACu);
+        g_fp_top = (g_fp_top + 1u) & 7u;
+        for (k = 0; k < 0x40u; k += 4) MEM32(mtx + k) = 0;
+        /* in the page camera's space: centimetres from the player's hips at the podium */
+        MEMF(mtx + 0x00u) = facing_room ? 1.0f : -1.0f; MEMF(mtx + 0x14u) = 1.0f; MEMF(mtx + 0x28u) = facing_room ? 1.0f : -1.0f; MEMF(mtx + 0x3Cu) = 1.0f;
+        MEMF(mtx + 0x30u) = (x - PODIUM_X) * MODEL_UNITS;
+        MEMF(mtx + 0x34u) = dy + (floor_y - PODIUM_Y) * MODEL_UNITS;
+        MEMF(mtx + 0x38u) = (z - PODIUM_Z) * MODEL_UNITS;
+        PUSH32(g_esp, model); gcall(sub_003CA3D0, buf, 0x19u); g_esp = sp;
+        gcall(sub_000918D0, rec, model);
+        PUSH32(g_esp, model); gcall(sub_00093800, rec, mtx); g_esp = sp;
+        PUSH32(g_esp, model); gcall(sub_00093850, rec, 0x01FFFFFFu); g_esp = sp;
+        drawn++;
+    }
+    gcall(sub_000913B0, 0, 0);
+    helmet_off_slots(drawn);
+    gcall(sub_000916F0, 0, 0);
+    gcall(sub_001C3600, 0, 0);
+    gcall(sub_0002AC80, s_h.camsave, 0);
+    MEM32(0x00CB8B14u) = keep;
+    g_esp = sp; g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+    {
+        static int told;
+        if (!told++) fprintf(stderr, "[MCHOME] podium: %d models drawn (the player and %d teammates)\n", drawn, drawn - 1);
+    }
+}
+
+static void press_screen_close(void)
+{
+    if (!s_press_pushed) return;
+    s_press_pushed = 0;
+    gcall(sub_0006E450, MAIN_FSM_EARLY, s_h.header[SCR_HUB]);
+    fprintf(stderr, "[MCHOME] podium: the press screen popped\n");
+}
 
 /* a stage point on the UI's 640 x 480 (as project_host, with the stage's camera) */
 static int stage_project(const float p[3], float *sx, float *sy)

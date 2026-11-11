@@ -1421,7 +1421,7 @@ static LONG WINAPI interp_fault_report(EXCEPTION_POINTERS *ep)
     Cpu *c = t_cur;
     uint32_t gaddr = (uint32_t)((intptr_t)ep->ExceptionRecord->ExceptionInformation[1] - (intptr_t)xbox_GetMemoryOffset());
     if (c && ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
-        gaddr < 0xFD000000u &&                    /* hardware registers are emulated on fault */
+        (gaddr < 0xFD000000u || (getenv("NFL2K5_INTERP_FAULT_ALL") && (gaddr < 0xFE000000u || gaddr >= 0xFF000000u))) &&   /* hardware registers are emulated on fault */
         InterlockedIncrement(&reported) <= 3) {
         unsigned i, n = t_trail_n < 64 ? t_trail_n : 64;
         fprintf(stderr, "[INTERP] guest address %08X; jumps:", gaddr);
