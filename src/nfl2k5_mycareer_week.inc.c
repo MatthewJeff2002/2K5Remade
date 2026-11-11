@@ -1481,7 +1481,7 @@ static int backdrop_mesh(uint32_t pri, uint32_t sec)
                 int lw = (int)((float)s_logo_bw * sc), lh = (int)((float)s_logo_bh * sc);
                 int lx = tx - (128 - lw) / 2, ly = ty - (64 - lh) / 2;
                 if (lx >= 0 && lx < lw && ly >= 0 && ly < lh) {
-                    uint32_t s = s_logo[(s_logo_by + (int)((float)(lh - 1 - ly) / sc)) * s_logo_w + s_logo_bx + (int)((float)(lw - 1 - lx) / sc)];   /* the cloth's texture is turned half round */
+                    uint32_t s = s_logo[(s_logo_by + (int)((float)ly / sc)) * s_logo_w + s_logo_bx + (int)((float)(lw - 1 - lx) / sc)];   /* the cloth's texture runs right to left */
                     uint32_t a = s >> 24, ch, o = 0;
                     for (ch = 0; ch < 24; ch += 8) o |= ((((s >> ch) & 255u) * a + ((c >> ch) & 255u) * (255u - a)) / 255u) << ch;
                     c = 0xFF000000u | o;
