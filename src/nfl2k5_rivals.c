@@ -227,7 +227,14 @@ int rv_meeting(RvState *s, RvRival *r, int his_result, const RvEvent *e, int sw)
 void rv_decay(RvState *s, int sw)
 {
     int w = weeks_between(s->last_sw, sw), i;
-    if (s->last_sw <= 0 || sw < s->last_sw) { s->last_sw = sw; return; }
+    if (sw < s->last_sw) {
+        /* the week went back: a new season (the year field may not move). An off-season of cooling,
+         * and the weeks counted last season are free again. */
+        w = 8;
+        s->ndone = 0;
+        s->nsnap = 0; s->snap_sw = 0; s->snap_team = -1;
+        s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1;
+    } else if (s->last_sw <= 0) { s->last_sw = sw; return; }
     if (w <= 0) return;
     for (i = 0; i < s->n; i++) {
         RvRival *r = &s->r[i];

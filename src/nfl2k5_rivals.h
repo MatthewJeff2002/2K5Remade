@@ -28,7 +28,7 @@
 #define RV_SNAP    72        /* players in a pre-game snapshot */
 
 /* per-game stat slots the glue reads for every player (the same for every kind of player) */
-enum { RV_TKL, RV_SCK, RV_DINT, RV_FF, RV_TFL, RV_PYD, RV_PTD, RV_PINT, RV_RYD, RV_RTD, RV_REC, RV_CYD, RV_CTD, RV_NSTAT };
+enum { RV_TKL, RV_SCK, RV_DINT, RV_FF, RV_TFL, RV_PYD, RV_PTD, RV_PINT, RV_RYD, RV_RTD, RV_REC, RV_CYD, RV_CTD, RV_ATT, RV_CAR, RV_FUM, RV_NSTAT };
 
 enum { RV_MOOD_NONE, RV_MOOD_COCKY, RV_MOOD_BITTER, RV_MOOD_RESPECT, RV_MOOD_TEAMMATE };
 enum { RV_KIND_PLAYER, RV_KIND_COACH, RV_KIND_TEAM };

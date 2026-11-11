@@ -20,7 +20,12 @@
  *    rivalry week's goals, paid in attribute points.
  *  - Saved in <root>\saves\mycareer-home\rivals\<career>.txt; never in the pack's save. */
 
-static const uint8_t k_rv_sel[RV_NSTAT] = { S_TKL, S_SCK, S_DINT, S_FF, S_TFL, S_PYD, S_PTD, S_INT, S_RYD, S_RTD, S_REC, S_CYD, S_CTD };
+static const uint8_t k_rv_sel[RV_NSTAT] = { S_TKL, S_SCK, S_DINT, S_FF, S_TFL, S_PYD, S_PTD, S_INT, S_RYD, S_RTD, S_REC, S_CYD, S_CTD, S_ATT, S_CAR, S_FUM };
+
+/* How much of his team's game was the MyPlayer's: share of the pass attempts, of the carries, and
+ * whether every interception the team threw was his. A sack or a stop counts against him only when
+ * he was the one out there for most of it (a backup's few snaps do not make the starter's sacks his). */
+typedef struct { float att, car; int all_ints; } RvShare;
 
 typedef struct {
     char key[72], name[40];
@@ -39,6 +44,7 @@ static RvQuestion s_rvq;
 static int s_rvq_at = -1;
 static uint32_t s_rv_w;
 static RvPl s_rvp[RV_SNAP];
+static RvShare s_rvsh;
 static int s_rvn;
 
 #define RV_LOG(...) do { fprintf(stderr, "[RIVALS] " __VA_ARGS__); fflush(stderr); } while (0)
@@ -134,14 +140,15 @@ static const char *rv_pos_name(int p)
 }
 
 /* What one opposing player's game meant against the MyPlayer (group g, his stats me). */
-static void rv_events(int g, const RvPl *p, const float *me, int wk, RvEvent *e)
+static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, int wk, RvEvent *e)
 {
     const float *d = p->d;
     int pg = w_group((unsigned)(p->pos > 16 ? 16 : p->pos)), def = pg == W_DL || pg == W_LB || pg == W_DB, n;
     char b[100] = "";
     memset(e, 0, sizeof *e);
     if (g == W_QB && def) {
-        int sk = (int)(d[RV_SCK] + 0.01f), in = (int)(d[RV_DINT] + 0.01f);
+        int sk = sh->att >= 0.6f ? (int)(d[RV_SCK] + 0.01f) : 0, in = (int)(d[RV_DINT] + 0.01f);
+        if (!sh->all_ints || in > (int)(me[RV_PINT] + 0.01f)) in = sh->all_ints ? (int)(me[RV_PINT] + 0.01f) : 0;   /* picks of HIS throws only */
         if (sk > 0 || in > 0) {
             e->heat = 12 * sk + 15 * in; e->dominated = 1;
             if (sk && in) snprintf(b, sizeof b, "Wk %d: %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
@@ -152,7 +159,8 @@ static void rv_events(int g, const RvPl *p, const float *me, int wk, RvEvent *e)
             snprintf(b, sizeof b, "Wk %d: you threw for %.0f yards on his secondary", wk, me[RV_PYD]);
         }
     } else if (g == W_RB && def) {
-        int tk = (int)d[RV_TKL], ff = (int)(d[RV_FF] + 0.01f), tfl = (int)(d[RV_TFL] + 0.01f);
+        int tk = (int)d[RV_TKL], ff = me[RV_FUM] >= 0.5f ? (int)(d[RV_FF] + 0.01f) : 0, tfl = (int)(d[RV_TFL] + 0.01f);
+        if (sh->car < 0.5f) tk = tfl = 0;                 /* not his run game: only a strip of his fumble counts */
         e->heat = 14 * ff + 5 * (tfl >= 2 ? tfl : 0) + (tk >= 7 ? 4 + 2 * (tk - 7) : 0);
         if (e->heat > 0) {
             e->dominated = 1;
@@ -248,7 +256,7 @@ static void rv_make_goals(int idx, int sw, int team)
 }
 
 /* One game against `team`: the opposing players' stats in s_rvp (have = 1), the MyPlayer's in me. */
-static void rv_game(int sw, int team, int my_result, const float *me, const char *src)
+static void rv_game(int sw, int team, int my_result, const float *me, const RvShare *sh, const char *src)
 {
     static const char *const outlet[4] = { "Metro Sports Daily", "Gridiron Weekly", "City Sports Radio", "Pro Football Insider" };
     int g = my_group(), wk = sw % 100 + 1, i, k, hits = 0, my_idx = -1;
@@ -262,12 +270,14 @@ static void rv_game(int sw, int team, int my_result, const float *me, const char
     RV_LOG("game week %d vs %s (team %d), %s, from %s; MyPlayer %s: tkl %.0f sck %.1f int %.0f pyd %.0f ptd %.0f thrown int %.0f ryd %.0f rec %.0f cyd %.0f\n",
            sw, opp, team, my_result > 0 ? "won" : my_result < 0 ? "lost" : "tie", src, k_group_name[g], me[RV_TKL], me[RV_SCK], me[RV_DINT], me[RV_PYD],
            me[RV_PTD], me[RV_PINT], me[RV_RYD], me[RV_REC], me[RV_CYD]);
+    RV_LOG("  his share of the team's game: %.0f%% of the pass attempts, %.0f%% of the carries, %s\n", 100.0f * sh->att, 100.0f * sh->car,
+           sh->all_ints ? "every pick thrown was his" : "some picks were another QB's");
     for (i = 0; i < s_rvn; i++) {
         RvPl *p = &s_rvp[i];
         RvEvent e;
         RvRival *r;
         if (!p->have) continue;
-        rv_events(g, p, me, wk, &e);
+        rv_events(g, p, me, sh, wk, &e);
         r = rv_find(&s_rv, p->key);
         if (e.heat <= 0 && !r) continue;
         if (e.heat <= 0) { e.heat = -3; snprintf(e.moment, sizeof e.moment, "Wk %d: a quiet day against you", wk); }
@@ -336,6 +346,17 @@ static void rivals_final(int side, int my_result)
     mc = match_copy(me_rec(), NULL);
     if (!mc) return;
     rv_read(mc, 0, me);
+    {   /* his share: the team's own match totals (our side's team record) */
+        uint32_t mt = MEM32((side ? 0x00E5FC20u : 0x00E5FC60u) + 0x1Cu);
+        double ta = 0, tc = 0, ti = 0;
+        if (mt >= 0x10000u && mt < 0x04000000u) {
+            nfl2k5_guest_team_stat(mt, S_ATT, 0, &ta); nfl2k5_guest_team_stat(mt, S_CAR, 0, &tc); nfl2k5_guest_team_stat(mt, S_INT, 0, &ti);
+        }
+        s_rvsh.att = ta > 0 ? me[RV_ATT] / (float)ta : 0.0f;
+        s_rvsh.car = tc > 0 ? me[RV_CAR] / (float)tc : 0.0f;
+        s_rvsh.all_ints = me[RV_PINT] + 0.01f >= (float)ti;
+        RV_LOG("team totals: %.0f pass attempts, %.0f carries, %.0f interceptions thrown\n", ta, tc, ti);
+    }
     rv_roster(team);
     cnt = MEM8(t + 0x11Cu);
     for (k = 0; k < cnt && k < 71; k++) {
@@ -356,7 +377,7 @@ static void rivals_final(int side, int my_result)
             for (w = cur; w >= 0 && w >= cur - 1; w--) if (grid_find(w, mi, &h, &o) >= 0 && o == team) { sw = year * 100 + w; break; }
         RV_LOG("final whistle: %d of %d opposing match players matched to the %d on the roster; league week now %d, the game's %d\n", got, (int)cnt, s_rvn,
                cur, sw);
-        rv_game(sw, team, my_result, me, "the match");
+        rv_game(sw, team, my_result, me, &s_rvsh, "the match");
     }
 }
 
@@ -388,7 +409,11 @@ static void rivals_on_home(void)
                     for (k = 0; k < RV_NSTAT; k++) s_rvp[i].d[k] -= s_rv.snap[j].v[k];
                     s_rvp[i].have = 1;
                 }
-                rv_game(sw0, o0, us > them ? 1 : us < them ? -1 : 0, me, "season stats");
+                {   /* no team totals here: the season-stats path trusts only a clear starter's load */
+                    RvShare sh;
+                    sh.att = me[RV_ATT] >= 15.0f ? 1.0f : 0.0f; sh.car = me[RV_CAR] >= 10.0f ? 1.0f : 0.0f; sh.all_ints = me[RV_ATT] >= 15.0f;
+                    rv_game(sw0, o0, us > them ? 1 : us < them ? -1 : 0, me, &sh, "season stats");
+                }
             } else RV_LOG("snapshot of week %d is %d weeks old: dropped\n", sw0, week - w0);
         }
     }
