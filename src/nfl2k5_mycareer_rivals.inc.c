@@ -169,7 +169,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
             e->heat = 12 * sk + 15 * in; e->dominated = 1;
             if (sk && in) snprintf(b, sizeof b, "Wk %d: had %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
             else if (sk) snprintf(b, sizeof b, "Wk %d: sacked you %s", wk, sk == 1 ? "once" : sk == 2 ? "twice" : "three-plus times");
-            else snprintf(b, sizeof b, "Wk %d: picked you off%s", wk, in > 1 ? " more than once" : "");
+            else snprintf(b, sizeof b, "Wk %d: picked you off%s", wk, in == 1 ? "" : in == 2 ? " twice" : " three-plus times");
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_PYD] >= 275.0f || me[RV_PTD] >= 3.0f)) {
             e->heat = 8; e->torched = 1;
             snprintf(b, sizeof b, "Wk %d: you threw for %.0f yards on his secondary", wk, me[RV_PYD]);

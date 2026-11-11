@@ -265,8 +265,12 @@ void rv_rank(RvState *s)
             if (!r->active) {
                 r->active = 1;
                 if (!r->mood) r->mood = r->last_dom > 0 ? RV_MOOD_COCKY : RV_MOOD_BITTER;
-                rv_news(s, r->last_sw, "New rival: %s (%s). %s", r->name, r->team_name[0] ? r->team_name : "free agent",
-                        r->last[0] ? r->last : "");
+                const char *m = r->last, *c = strstr(m, ": ");
+                if (!strncmp(m, "Wk ", 3) && c) m = c + 2;
+                if (!strncmp(m, "you ", 4))
+                    rv_news(s, r->last_sw, "New rival: %s (%s). You %s.", r->name, r->team_name[0] ? r->team_name : "free agent", m + 4);
+                else
+                    rv_news(s, r->last_sw, "New rival: %s (%s), who %s.", r->name, r->team_name[0] ? r->team_name : "free agent", m[0] ? m : "crossed you");
             }
         } else r->active = 0;
     }
