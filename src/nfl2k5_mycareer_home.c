@@ -90,6 +90,11 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define ACT_SHOP      7u
 #define ACT_APPEAR    5u
 #define ACT_ATTR      6u
+#define ACT_FACILITY  8u                   /* the Front Door: the Practice Facility's list */
+#define ACT_STATUS    9u                   /* the computer: Career Status */
+#define ACT_UPGRADE   10u                  /* the mirror: Upgrade Attributes (points) */
+#define ACT_FAC       11u                  /* a Practice Facility row */
+#define ROWS          6
 #define MH_MIRROR_LOOK  (MH_FN_BASE + 0xC00u)   /* Career Home actions of ours: the mirror's two pages */
 #define MH_MIRROR_ATTR  (MH_FN_BASE + 0xC08u)
 #define ATTR_PAGES    0x00344FE0u          /* sub_00344EB0's jump table: Player Attributes page by position */
@@ -101,24 +106,26 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define SD_COACHES_N  32u
 
 enum { HS_DOOR, HS_MIRROR, HS_COMPUTER, HS_PHONE, HS_MENU, HOTS };
-enum { SCR_HUB, SCR_DOOR, SCR_PC, SCR_PHONE, SCR_MIRROR, SCR_CALL, SCREENS };
+enum { SCR_HUB, SCR_DOOR, SCR_PC, SCR_PHONE, SCR_MIRROR, SCR_FAC, SCR_CALL, SCREENS };
 static const char *const k_tier_name[3] = { "Apartment", "House", "The Crib" };
 static const long long k_price[3] = { 0, 250000, 1000000 };
 static const char *const k_hot_name[HOTS] = { "Front Door", "Mirror", "Computer", "Phone", "Career Menu" };
-static const char *const k_hot_what[HOTS] = { "Game day or practice", "Your look and your attributes", "Stats, schedule, bank, homes",
+static const char *const k_hot_what[HOTS] = { "Game day or the Practice Facility", "Your look and your attributes", "Stats, status, bank, homes",
                                               "Call your agent or coach", "The full MyCareer list" };
 /* list rows: label, action (the pack's, or one of ours), link = a screen pushed over the room */
-static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS][5] = {
+static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS][ROWS] = {
     { { 0 } },
-    { { "Play Next Game", SD_ACT_NEXT, 0 }, { "Practice", SD_ACT_PRACTICE, 0 }, { 0 } },
-    { { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 }, { "Buy", ACT_BUY, 0 },
-      { "Furniture Shop", ACT_SHOP, 0 } },
+    { { "Play Next Game", SD_ACT_NEXT, 0 }, { "Leave for the Practice Facility", ACT_FACILITY, 0 }, { 0 } },
+    { { "Career Status", ACT_STATUS, 0 }, { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 },
+      { "Buy", ACT_BUY, 0 }, { "Furniture Shop", ACT_SHOP, 0 } },
     { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { 0 } },
-    { { "Edit Appearance", ACT_APPEAR, 0 }, { "Edit Attributes", ACT_ATTR, 0 }, { 0 } },
+    { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 }, { 0 } },
+    { { "Open Practice", ACT_FAC, 0 }, { "Position Training", ACT_FAC, 0 }, { "Film Room", ACT_FAC, 0 }, { "Upgrade Attributes", ACT_FAC, 0 },
+      { "Weight Room  (opening soon)", ACT_FAC, 0 } },
     { { 0 } },
 };
-#define PC_ROW_BANK 2
-#define PC_ROW_BUY  3
+#define PC_ROW_BANK 3
+#define PC_ROW_BUY  4
 
 typedef struct { float eye[3], at[3], fov, mark[3]; } Stop;
 /* Room space is the Crib's (cm, y up). mark = where the A glyph floats. A choice dollies
@@ -177,7 +184,7 @@ static struct {
     int on, log;
     uint32_t mem, used, size;
     uint32_t header[SCREENS], title, w_name[HOTS], w_what[HOTS], w_prompt, w_prompt_menu, w_glyph;
-    uint32_t rowlab[SCREENS][5];            /* the lists' label buffers */
+    uint32_t rowlab[SCREENS][ROWS];            /* the lists' label buffers */
     uint32_t mirror_body, mirror_equip;     /* our clones, by face route */
     uint32_t mirror_body_real, mirror_equip_real;
     uint32_t mirror_attr[ATTR_POSITIONS];   /* Player Attributes by position, first and last page */
@@ -313,10 +320,27 @@ typedef struct {
     int agent_req;            /* 0 none, 1 stay, 2 trade */
     int agent_week;           /* week the trade request was made */
     int agent_calls, coach_calls, coach_req;
+    /* the career's standing (0..100, 50 at the start): see nfl2k5_mycareer_week.inc.c */
+    int meter[4];             /* Coach Trust, Teammate Chemistry, Fan Support, Player Happiness */
+    int sp, sp_total;         /* attribute points to spend, and earned in all */
+    int dweek, dday;          /* the week the drill counts belong to; practice days (sessions) used */
+    int reps[24];             /* drill repetitions paid this week (by drill index) */
+    int wk_earned;            /* points earned from drills this week (the weekly cap) */
+    int film_week;            /* the week the Film Room quiz was taken (+1; 0 never) */
+    int pg_week;              /* the week of the last game the interview/presser covered */
+    int upg[28];              /* points bought into each rating (our record of it) */
 } Career;
 
 static Career s_c;
 static char s_ini[MAX_PATH];
+enum { M_COACH, M_TEAM, M_FANS, M_HAPPY, METERS };   /* s_c.meter[]: nfl2k5_mycareer_week.inc.c */
+static void meter_add(int m, int d);
+static const char *coach_mood(void);
+static const char *agent_mood(void);
+static int week_panel(void);              /* a week panel (status, drills, interview...) over the room */
+static int panel_frame(uint32_t fsm);
+static void panel_rects(void);
+static void panel_text(void);
 
 static void ini_path(void)
 {
@@ -340,6 +364,18 @@ static void career_save(void)
     PUTI("tier", s_c.tier); PUTI("bank", s_c.bank); PUTI("week", s_c.week); PUTI("salary", s_c.salary);
     PUTI("agent_req", s_c.agent_req); PUTI("agent_week", s_c.agent_week); PUTI("agent_calls", s_c.agent_calls);
     PUTI("coach_calls", s_c.coach_calls); PUTI("coach_req", s_c.coach_req);
+    PUTI("coach_trust", s_c.meter[0]); PUTI("chemistry", s_c.meter[1]); PUTI("fan_support", s_c.meter[2]);
+    PUTI("happiness", s_c.meter[3]); PUTI("points", s_c.sp); PUTI("points_total", s_c.sp_total);
+    PUTI("drill_week", s_c.dweek); PUTI("drill_day", s_c.dday); PUTI("drill_week_earned", s_c.wk_earned);
+    PUTI("film_week", s_c.film_week); PUTI("postgame_week", s_c.pg_week);
+    {
+        char reps[160] = "", upg[200] = "";
+        int i;
+        for (i = 0; i < 24; i++) snprintf(reps + strlen(reps), sizeof reps - strlen(reps), "%s%d", i ? "," : "", s_c.reps[i]);
+        for (i = 0; i < 28; i++) snprintf(upg + strlen(upg), sizeof upg - strlen(upg), "%s%d", i ? "," : "", s_c.upg[i]);
+        WritePrivateProfileStringA(s_c.key, "drill_reps", reps, s_ini);
+        WritePrivateProfileStringA(s_c.key, "upgrades", upg, s_ini);
+    }
 #undef PUTI
 }
 
@@ -405,11 +441,26 @@ static void career_load(uint32_t rec)
     s_c.coach_calls = (int)ini_get("coach_calls", 0);
     s_c.coach_req = (int)ini_get("coach_req", 0);
     if (s_c.tier < 0 || s_c.tier > 2) s_c.tier = 0;
+    {
+        static const char *const mk[4] = { "coach_trust", "chemistry", "fan_support", "happiness" };
+        char b[200], *q;
+        int i;
+        for (i = 0; i < 4; i++) { s_c.meter[i] = (int)ini_get(mk[i], 50); if (s_c.meter[i] < 0) s_c.meter[i] = 0; if (s_c.meter[i] > 100) s_c.meter[i] = 100; }
+        s_c.sp = (int)ini_get("points", 0); s_c.sp_total = (int)ini_get("points_total", 0);
+        s_c.dweek = (int)ini_get("drill_week", 0); s_c.dday = (int)ini_get("drill_day", 0);
+        s_c.wk_earned = (int)ini_get("drill_week_earned", 0);
+        s_c.film_week = (int)ini_get("film_week", 0); s_c.pg_week = (int)ini_get("postgame_week", 0);
+        GetPrivateProfileStringA(s_c.key, "drill_reps", "", b, sizeof b, s_ini);
+        for (i = 0, q = b; i < 24 && *q; i++) { s_c.reps[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; }
+        GetPrivateProfileStringA(s_c.key, "upgrades", "", b, sizeof b, s_ini);
+        for (i = 0, q = b; i < 28 && *q; i++) { s_c.upg[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; }
+    }
     fprintf(stderr, "[MCHOME] career \"%s\" from %s: tier %d, bank %lld, week %d\n", s_c.key, s_ini, s_c.tier, s_c.bank, s_c.week);
 }
 
 /* Pay: the record's contract value (+0x0A, $10,000 units) a year, a seventeenth of it for
  * every game week the league moved on ([0xE576B4]) since the last visit. */
+static void week_rollover(int from, int to);
 static void career_pay(uint32_t rec)
 {
     int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000;
@@ -421,8 +472,10 @@ static void career_pay(uint32_t rec)
         long long pay = (long long)(week - s_c.week) * salary / 17;
         s_c.bank += pay;
         fprintf(stderr, "[MCHOME] pay: weeks %d -> %d at $%d a year: +$%lld, bank $%lld\n", s_c.week, week, salary, pay, s_c.bank);
+        week_rollover(s_c.week, week);
         s_c.week = week;
     }
+    if (s_c.dweek != week) { s_c.dweek = week; s_c.dday = 0; s_c.wk_earned = 0; memset(s_c.reps, 0, sizeof s_c.reps); }
     {
         static int gifted;
         const char *g = getenv("NFL2K5_MC_HOME_GIFT");           /* tests only: money to buy with */
@@ -447,11 +500,40 @@ static void money(long long v, char *b, size_t n)
     b[o] = 0;
 }
 
+/* Depth: a team's players are kept in depth order within each position (the order SOFTDRINK's
+ * "QB4 BACKUP" and the depth chart show), so the rank is 1 + the players of the same position
+ * listed before this one. Starters: rank 1, or rank 2 at the positions a team starts two of
+ * (WR, CB, OLB, G, T, DT, DE). Without the team, the record's own bits (old guess). */
+static uint32_t my_team(uint32_t rec, int *index);
+static uint32_t res_ptr(uint32_t field);
+static int team_rank(uint32_t team, uint32_t rec)
+{
+    uint32_t cnt, i, pos = MEM8(rec + 0x35u);
+    int rank = 1;
+    if (!team) return 0;
+    cnt = MEM8(team + 0x11Cu);
+    for (i = 0; i < cnt && i < 65; i++) {
+        uint32_t pl = res_ptr(team + 4u * i);
+        if (pl == rec) return rank;
+        if (pl && MEM8(pl + 0x35u) == pos) rank++;
+    }
+    return 0;
+}
+
+static int starters_at(unsigned pos) { return pos == 3 || pos == 4 || pos == 10 || pos == 13 || pos == 14 || pos == 15 || pos == 16 ? 2 : 1; }
+
+static int rec_starter_in(uint32_t team, uint32_t rec, int *rank)
+{
+    int r = team_rank(team, rec);
+    if (r <= 0) { uint8_t b = MEM8(rec + 0x29u); *rank = ((b >> 2) & 7) + 1; return (b >> 5) == 0 || ((b >> 2) & 7) == 0; }
+    *rank = r;
+    return r <= starters_at(MEM8(rec + 0x35u));
+}
+
 static int rec_starter(uint32_t rec, int *rank)
 {
-    uint8_t b = MEM8(rec + 0x29u);
-    *rank = ((b >> 2) & 7) + 1;
-    return (b >> 5) == 0 || ((b >> 2) & 7) == 0;
+    int idx = -1;
+    return rec_starter_in(my_team(rec, &idx), rec, rank);
 }
 
 
@@ -826,6 +908,7 @@ static void camera_init(void)
  * apartment below is TEST GEOMETRY: coloured boxes with procedural wood, tile and fabric, no
  * downloaded assets. Metres, y up; the room spans x 0..7, z 0..9. */
 #include "xbox_hostscene.h"
+static const XboxHostScene *week_stage(void);   /* a press room or sideline instead of the home */
 
 static XboxHostScene s_room;
 static int s_hot_box[HOTS];                   /* the box each hotspot glows */
@@ -1036,49 +1119,76 @@ static float model_top(const char *name)
 }
 
 static int s_ceil[4] = { -1, -1, -1, -1 };
+/* The three homes share the layout (slots, hotspots, walking); each has its own finishes:
+ * the apartment's plain walls and a strip window, the house's warm oak and tall windows with a
+ * fireplace, the Crib's charcoal and marble, glass from floor to ceiling, accent lights. */
+static const struct { uint32_t floor, fmat, wall, ceil, skirt, frame; float wlo, whi; } k_look[3] = {
+    { 0x8A6A4A, HS_MAT_WOOD, 0xD9D4CA, 0xE8E6E0, 0x3A3A3A, 0x2B2B2B, 0.9f, 2.4f },
+    { 0x6B4A2E, HS_MAT_WOOD, 0xCDBB9E, 0xF0EBE0, 0x5A3A24, 0x3A2A1E, 0.5f, 2.6f },
+    { 0xE6E1D8, HS_MAT_TILE, 0x2E3138, 0x24262B, 0x101012, 0x141416, 0.06f, 2.76f },
+};
+static int s_built_tier = -1;
 static void room_build_apartment(void)
 {
     float top;
+    int tr = s_c.valid && s_c.tier >= 0 && s_c.tier <= 2 ? s_c.tier : 0;
+    uint32_t wall = k_look[tr].wall, skirt = k_look[tr].skirt, frame = k_look[tr].frame;
+    float wlo = k_look[tr].wlo, whi = k_look[tr].whi;
     memset(&s_room, 0, sizeof s_room);
     models_load();
     s_room.highlight = -1;
+    s_built_tier = tr;
     /* shell: floor, ceiling, walls (the front wall has the door gap at x 3.0..4.0) */
-    room_add(0, -0.05f, 0, 7, 0, 9, 0x8A6A4A, HS_MAT_WOOD);
-    s_ceil[0] = room_add(0, 2.8f, 0, 7, 2.85f, 9, 0xE8E6E0, HS_MAT_MATTE);
-    room_add(-0.1f, 0, 0, 0, 2.8f, 9, 0xD9D4CA, HS_MAT_MATTE);
-    room_add(0, 0, 9, 7, 2.8f, 9.1f, 0xD9D4CA, HS_MAT_MATTE);
-    room_add(0, 0, -0.1f, 3.0f, 2.8f, 0, 0xD9D4CA, HS_MAT_MATTE);
-    room_add(4.0f, 0, -0.1f, 7, 2.8f, 0, 0xD9D4CA, HS_MAT_MATTE);
-    room_add(3.0f, 2.2f, -0.1f, 4.0f, 2.8f, 0, 0xD9D4CA, HS_MAT_MATTE);
-    /* window wall (x = 7): wall below and above a long window onto the evening sky */
-    room_add(7, 0, 0, 7.1f, 0.9f, 9, 0xD9D4CA, HS_MAT_MATTE);
-    room_add(7, 2.4f, 0, 7.1f, 2.8f, 9, 0xD9D4CA, HS_MAT_MATTE);
-    {   /* the view: a CC0 skyline HDRI (NFL2K5_MC_HOME_VIEW or models\\views\\apartment.hdr), else plain sky */
+    room_add(0, -0.05f, 0, 7, 0, 9, k_look[tr].floor, k_look[tr].fmat);
+    s_ceil[0] = room_add(0, 2.8f, 0, 7, 2.85f, 9, k_look[tr].ceil, HS_MAT_MATTE);
+    room_add(-0.1f, 0, 0, 0, 2.8f, 9, wall, HS_MAT_MATTE);
+    room_add(0, 0, 9, 7, 2.8f, 9.1f, wall, HS_MAT_MATTE);
+    room_add(0, 0, -0.1f, 3.0f, 2.8f, 0, wall, HS_MAT_MATTE);
+    room_add(4.0f, 0, -0.1f, 7, 2.8f, 0, wall, HS_MAT_MATTE);
+    room_add(3.0f, 2.2f, -0.1f, 4.0f, 2.8f, 0, wall, HS_MAT_MATTE);
+    /* window wall (x = 7): wall below and above the window onto the evening sky */
+    room_add(7, 0, 0, 7.1f, wlo, 9, wall, HS_MAT_MATTE);
+    room_add(7, whi, 0, 7.1f, 2.8f, 9, wall, HS_MAT_MATTE);
+    {   /* the view: a CC0 skyline HDRI (NFL2K5_MC_HOME_VIEW or models\\views\\apartment.hdr), else plain sky; one per window size */
+        static int views[3] = { -1, -1, -1 };
         char vp[MAX_PATH + 32];
         int view;
         if (getenv("NFL2K5_MC_HOME_VIEW")) snprintf(vp, sizeof vp, "%s", getenv("NFL2K5_MC_HOME_VIEW"));
         else snprintf(vp, sizeof vp, "%s\\views\\apartment.hdr", s_models_dir);
-        view = s_view_mesh >= 0 ? s_view_mesh : mc_window_view(vp, 7.1f, 0.0f, 9.0f, 0.9f, 2.4f, getenv("NFL2K5_MC_HOME_VIEW_TURN") ? (float)atof(getenv("NFL2K5_MC_HOME_VIEW_TURN")) : 0.25f, 1.6f);
-        if (view >= 0) s_view_mesh = view;
-        else room_add(7.08f, 0.9f, 0, 7.12f, 2.4f, 9, 0x6E8FC0, HS_MAT_EMISSIVE);
+        view = views[tr] >= 0 ? views[tr] : mc_window_view(vp, 7.1f, 0.0f, 9.0f, wlo, whi, getenv("NFL2K5_MC_HOME_VIEW_TURN") ? (float)atof(getenv("NFL2K5_MC_HOME_VIEW_TURN")) : 0.25f, 1.6f);
+        if (view >= 0) { views[tr] = view; s_view_mesh = view; }
+        else { s_view_mesh = -1; room_add(7.08f, wlo, 0, 7.12f, whi, 9, 0x6E8FC0, HS_MAT_EMISSIVE); }
     }
-    room_add(7.0f, 0.9f, 2.95f, 7.05f, 2.4f, 3.05f, 0x2B2B2B, HS_MAT_MATTE);
-    room_add(7.0f, 0.9f, 5.95f, 7.05f, 2.4f, 6.05f, 0x2B2B2B, HS_MAT_MATTE);
+    room_add(7.0f, wlo, 2.95f, 7.05f, whi, 3.05f, frame, HS_MAT_MATTE);
+    room_add(7.0f, wlo, 5.95f, 7.05f, whi, 6.05f, frame, HS_MAT_MATTE);
     {   /* frames: a sill, a head, jambs and slim mullions between the big panes */
         static const float mz[] = { 1.5f, 4.5f, 7.5f };
         int q;
-        room_add(6.88f, 0.86f, 0.0f, 7.06f, 0.9f, 9.0f, 0xEDEBE6, HS_MAT_MATTE);
-        room_add(6.98f, 2.38f, 0.0f, 7.06f, 2.44f, 9.0f, 0x2B2B2B, HS_MAT_MATTE);
-        room_add(6.98f, 0.9f, 0.0f, 7.06f, 2.4f, 0.06f, 0x2B2B2B, HS_MAT_MATTE);
-        room_add(6.98f, 0.9f, 8.94f, 7.06f, 2.4f, 9.0f, 0x2B2B2B, HS_MAT_MATTE);
-        for (q = 0; q < 3; q++) room_add(7.0f, 0.9f, mz[q] - 0.02f, 7.04f, 2.4f, mz[q] + 0.02f, 0x2B2B2B, HS_MAT_MATTE);
+        room_add(6.88f, wlo - 0.04f, 0.0f, 7.06f, wlo, 9.0f, tr == 2 ? frame : 0xEDEBE6, HS_MAT_MATTE);
+        room_add(6.98f, whi - 0.02f, 0.0f, 7.06f, whi + 0.04f, 9.0f, frame, HS_MAT_MATTE);
+        room_add(6.98f, wlo, 0.0f, 7.06f, whi, 0.06f, frame, HS_MAT_MATTE);
+        room_add(6.98f, wlo, 8.94f, 7.06f, whi, 9.0f, frame, HS_MAT_MATTE);
+        for (q = 0; q < 3; q++) room_add(7.0f, wlo, mz[q] - 0.02f, 7.04f, whi, mz[q] + 0.02f, frame, HS_MAT_MATTE);
     }
     /* skirting */
-    room_add(0, 0, 8.98f, 7, 0.1f, 9, 0x3A3A3A, HS_MAT_MATTE);
-    room_add(0, 0, 0, 0.02f, 0.1f, 9, 0x3A3A3A, HS_MAT_MATTE);
-    room_add(6.98f, 0, 0, 7.0f, 0.1f, 9, 0x3A3A3A, HS_MAT_MATTE);
-    room_add(0, 0, 0, 3.0f, 0.1f, 0.02f, 0x3A3A3A, HS_MAT_MATTE);
-    room_add(4.0f, 0, 0, 7.0f, 0.1f, 0.02f, 0x3A3A3A, HS_MAT_MATTE);
+    room_add(0, 0, 8.98f, 7, 0.1f, 9, skirt, HS_MAT_MATTE);
+    room_add(0, 0, 0, 0.02f, 0.1f, 9, skirt, HS_MAT_MATTE);
+    room_add(6.98f, 0, 0, 7.0f, wlo < 0.1f ? 0.04f : 0.1f, 9, skirt, HS_MAT_MATTE);
+    room_add(0, 0, 0, 3.0f, 0.1f, 0.02f, skirt, HS_MAT_MATTE);
+    room_add(4.0f, 0, 0, 7.0f, 0.1f, 0.02f, skirt, HS_MAT_MATTE);
+    if (tr >= 1) {
+        /* the house and the Crib: a fireplace on the front wall, right of the door (x 4.6..6.0) */
+        room_add(4.6f, 0, 0.0f, 6.0f, 1.05f, 0.42f, tr == 2 ? 0x1A1A1E : 0x8A8278, HS_MAT_TILE);     /* the surround */
+        room_add(4.95f, 0.12f, 0.40f, 5.65f, 0.7f, 0.43f, 0x0A0A0A, HS_MAT_MATTE);                   /* the firebox */
+        room_add(5.03f, 0.14f, 0.36f, 5.57f, 0.4f, 0.41f, 0xFF7A2A, HS_MAT_EMISSIVE);              /* the fire */
+        room_add(4.5f, 1.05f, 0.0f, 6.1f, 1.12f, 0.5f, tr == 2 ? 0x101012 : 0x4A3222, HS_MAT_WOOD);  /* the mantel */
+        if (tr == 1) room_add(0, 2.68f, 0, 7, 2.8f, 0.08f, 0xF4EFE4, HS_MAT_MATTE);                 /* crown moulding */
+    }
+    if (tr == 2) {   /* the Crib: blue accent light along the ceiling's edges */
+        room_add(0.02f, 2.74f, 0.1f, 0.06f, 2.78f, 8.9f, 0x3A8CFF, HS_MAT_EMISSIVE);
+        room_add(0.1f, 2.74f, 8.92f, 6.9f, 2.78f, 8.96f, 0x3A8CFF, HS_MAT_EMISSIVE);
+        room_add(0.1f, 2.74f, 0.04f, 6.9f, 2.78f, 0.08f, 0x3A8CFF, HS_MAT_EMISSIVE);
+    }
     /* the front door, in its gap */
     s_hot_box[HS_DOOR] = room_add(3.05f, 0, -0.06f, 3.95f, 2.15f, -0.02f, 0x5A3A24, HS_MAT_WOOD);
     room_add(3.8f, 1.0f, -0.02f, 3.86f, 1.06f, 0.02f, 0xC8C8C8, HS_MAT_GLASS);
@@ -1147,7 +1257,7 @@ static void room_build_apartment(void)
 
 /* Fixed stops for the host room (metres): looking at each hotspot's object. */
 static Stop s_host_stop[HOTS] = {
-    { { 3.5f, 1.6f, 2.6f }, { 3.5f, 1.1f, 0.0f }, 60.0f, { 3.5f, 2.35f, 0.0f } },
+    { { 3.5f, 1.6f, 2.6f }, { 3.5f, 1.1f, 0.0f }, 60.0f, { 3.5f, 2.05f, 0.0f } },
     { { 1.8f, 1.6f, 2.4f }, { 0.05f, 1.2f, 1.6f }, 60.0f, { 0.1f, 2.3f, 1.6f } },
     { { 5.2f, 1.6f, 6.6f }, { 6.0f, 0.95f, 8.7f }, 55.0f, { 6.0f, 1.35f, 8.7f } },
     { { 2.6f, 1.5f, 7.4f }, { 3.6f, 0.56f, 6.1f }, 55.0f, { 3.6f, 0.85f, 6.1f } },
@@ -1691,6 +1801,9 @@ static void host_draw_scene(void)
 {
     static int logged;
     int i;
+    const XboxHostScene *stage = week_stage();
+    if (stage) xbox_HostSceneSet(stage);
+    else {
     for (i = 0; i < 3; i++) { s_room.eye[i] = s_h.cur[i]; s_room.at[i] = s_h.cur[3 + i]; }
     s_room.fov_y = s_h.cur[6];
     s_room.time = s_h.anim;
@@ -1702,6 +1815,7 @@ static void host_draw_scene(void)
         for (c = 0; c < 4; c++) if (s_ceil[c] >= 0) { int k; for (k = 0; k < 3; k++) top.box[s_ceil[c]].lo[k] = top.box[s_ceil[c]].hi[k] = -100.0f; }
         xbox_HostSceneSet(&top);
     } else xbox_HostSceneSet(&s_room);
+    }
     /* The trigger: a 2 x 2 rect with the first texture of the Crib's sky (the phone's if there
      * is no sky), which nothing else on these screens draws. The renderer drops that draw and
      * starts the next frame with the room, under all of the game's own drawing. A TXTR's +4
@@ -1941,6 +2055,7 @@ static void hub_frame(uint32_t fsm)
 {
     uint32_t edge;
     int h = s_h.hot;
+    if (week_panel() && !s_h.leaving) { camera_step(fsm, 0.0f); panel_frame(fsm); return; }
     if (s_h.shop) { camera_step(fsm, 0.0f); shop_frame(pad_edges()); return; }
     if (s_h.host && s_h.leaving) { camera_step(fsm, 0.0f); return; }
     if (s_h.host && !s_h.leaving) {
@@ -2069,7 +2184,7 @@ static void ev_draw(void)
     if (s_h.host) {
         const char *xf = getenv("NFL2K5_MC_HOME_CRIBXF");
         host_draw_scene();
-        if (!xf) host_draw_items();
+        if (!xf && !week_stage()) host_draw_items();
         /* Research (Crib furniture in the host room): the game draws the Crib scene with its
          * camera put where ours is. Crib units are centimetres; "sx sz ox oy oz" maps
          * crib = (s * host * 100) + o, so the Crib's own items can be lined up with our room. */
@@ -2108,7 +2223,9 @@ static void ev_draw(void)
         uint32_t ui = gcall(sub_00069180, 0, 0);
         gcall(sub_0002AC80, ui, 0);
         if (s_h.top == SCR_HUB) rect(0.0f, 392.0f, 640.0f, 60.0f, 0xA0000000u);
+        if (s_h.top == SCR_HUB && !s_h.shop && !week_panel()) { rect(0.0f, 22.0f, 320.0f, 28.0f, 0x90000000u); rect(320.0f, 22.0f, 40.0f, 28.0f, 0x48000000u); }
         if (s_h.top == SCR_HUB && s_h.shop) rect(40.0f, 40.0f, 560.0f, 360.0f, 0xC8101014u);
+        if (s_h.top == SCR_HUB && week_panel() && !s_h.leaving) panel_rects();
         if (s_h.top == SCR_CALL) {
             rect(0.0f, 0.0f, 640.0f, 480.0f, 0xB0000000u);
             rect(40.0f, 96.0f, 232.0f, 232.0f, 0xFF26254Au);
@@ -2124,12 +2241,19 @@ static void ev_draw(void)
         }
         gcall(sub_0002AC80, s_h.camsave, 0);
     }
+    if (s_h.top == SCR_HUB && week_panel() && !s_h.leaving) { panel_text(); return; }
     if (s_h.top == SCR_HUB && s_h.shop) { shop_draw(); return; }
     if (s_h.top == SCR_HUB) {
         char b[STR_CHARS];
         hub_title(b, sizeof b);
         h_put(s_h.title, b);
         text(s_h.title, 0, 150.0f, 36.0f, 0xFFFFFFFFu);
+        if (s_h.host && s_free.on && s_h.free_target < 0 && !s_h.leaving) {
+            text_s(11, "Walk around", 160.0f, 398.0f, 0xFFFFD040u);
+            text_s(12, "Face something to use it", 160.0f, 422.0f, 0xFFFFFFFFu);
+            text_s(13, "|TRIANGLE| Fixed views   |CIRCLE| Career Menu", 470.0f, 410.0f, 0xFFFFFFFFu);
+            return;
+        }
         text(s_h.w_name[s_h.hot], 0, 160.0f, 398.0f, 0xFFFFD040u);
         text(s_h.w_what[s_h.hot], 0, 160.0f, 422.0f, 0xFFFFFFFFu);
         text(s_h.hot == HS_MENU ? s_h.w_prompt_menu : s_h.w_prompt, 0, 470.0f, 410.0f, 0xFFFFFFFFu);
@@ -2267,7 +2391,8 @@ static void coach_portrait_poll(void)
  * player can be added later without touching the call logic. */
 static void call_line(int who, const char *key, const char *text)
 {
-    MH_LOG("line %s %s: \"%s\"\n", who ? "coach" : "agent", key, text);
+    static const char *const k_who[5] = { "agent", "coach", "sideline", "press", "film" };
+    MH_LOG("line %s %s: \"%s\"\n", k_who[who >= 0 && who < 5 ? who : 0], key, text);
 }
 
 /* ---- the phone ----------------------------------------------------------------- */
@@ -2280,9 +2405,10 @@ static void call_greeting(char *b, size_t n)
     char m[32];
     money(s_c.salary, m, sizeof m);
     if (s_h.who == 0)
-        snprintf(b, n, "Hey, it's Marcus. You're on %s a year. What do you need?", m);
+        snprintf(b, n, "Hey, it's Marcus. You're on %s a year. %s", m, agent_mood());
     else if (s_h.coach_name[0])
-        snprintf(b, n, "Coach %s here. Make it quick, we've got film to watch.", strrchr(s_h.coach_name, ' ') ? strrchr(s_h.coach_name, ' ') + 1 : s_h.coach_name);
+        snprintf(b, n, "Coach %s here. %s", strrchr(s_h.coach_name, ' ') ? strrchr(s_h.coach_name, ' ') + 1 : s_h.coach_name,
+                 s_c.meter[M_COACH] >= 60 ? "Good to hear from you." : s_c.meter[M_COACH] >= 35 ? "Make it quick, we've got film to watch." : "What is it?");
     else
         snprintf(b, n, "Coach here. Make it quick, we've got film to watch.");
 }
@@ -2299,13 +2425,14 @@ static void call_answer(int opt)
             snprintf(s_h.reply, sizeof s_h.reply, s_c.agent_req == 2
                      ? "Okay, I'll call off the search. I'll tell them you're happy where you are."
                      : "Understood. I'll let the front office know you want to be here for the long run.");
+            if (s_c.agent_req != 1) { meter_add(M_COACH, 2); meter_add(M_TEAM, 3); meter_add(M_FANS, 2); }
             s_c.agent_req = 1;
             break;
         case 1:
             snprintf(s_h.reply, sizeof s_h.reply, s_c.agent_req == 2
                      ? "I'm already on it. These things take time. Keep playing well, it helps."
                      : "Heard. I'll start working the phones. Give me a few weeks before we hear anything real.");
-            if (s_c.agent_req != 2) s_c.agent_week = week;
+            if (s_c.agent_req != 2) { s_c.agent_week = week; meter_add(M_COACH, -6); meter_add(M_TEAM, -4); meter_add(M_FANS, -3); meter_add(M_HAPPY, 4); }
             s_c.agent_req = 2;
             break;
         default:
@@ -2315,6 +2442,8 @@ static void call_answer(int opt)
                 snprintf(s_h.reply, sizeof s_h.reply, "Still early. Give it a couple of weeks and I'll have more.");
             else if (s_c.agent_req == 1)
                 snprintf(s_h.reply, sizeof s_h.reply, "Nobody's pushing. They know you want to stay.");
+            else if (s_c.meter[M_FANS] >= 70)
+                snprintf(s_h.reply, sizeof s_h.reply, "Everybody wants you, the fans most of all. That's leverage. Say the word and I'll listen.");
             else
                 snprintf(s_h.reply, sizeof s_h.reply, "Teams always ask about a player like you. Say the word and I'll listen.");
             break;
@@ -2324,12 +2453,14 @@ static void call_answer(int opt)
         if (!(rec >= 0x10000u && rec < 0xF0000000u)) rank = 0;
         s_c.coach_calls++;
         if (opt == 0) {
-            if (starter) snprintf(s_h.reply, sizeof s_h.reply, "You're my starter. Keep doing what you're doing.");
-            else snprintf(s_h.reply, sizeof s_h.reply, "You're number %d on the depth chart right now. Show me more in practice.", rank);
+            if (starter) snprintf(s_h.reply, sizeof s_h.reply, "You're my starter. %s", coach_mood());
+            else snprintf(s_h.reply, sizeof s_h.reply, "You're number %d on the depth chart right now. %s", rank, coach_mood());
         } else {
+            if (!s_c.coach_req) { meter_add(M_COACH, s_c.meter[M_COACH] < 50 ? -3 : 0); meter_add(M_HAPPY, 2); }
             s_c.coach_req = 1;
             snprintf(s_h.reply, sizeof s_h.reply, starter ? "You're already getting them. Stay sharp."
-                                                          : "Noted. Earn it in practice and you'll get your shot.");
+                     : s_c.meter[M_COACH] >= 65 ? "You've been putting in the work. Keep it up and you'll get your shot."
+                     : "Noted. Earn it in practice and you'll get your shot.");
         }
     }
     career_save();
@@ -2417,8 +2548,9 @@ static void lists_refresh(void)
 {
     char b[STR_CHARS], m[32], s[32];
     money(s_c.bank, m, sizeof m);
-    money(s_c.salary, s, sizeof s);
-    snprintf(b, sizeof b, "Bank %s  (%s a year)", m, s);
+    if (s_c.salary >= 1000000) snprintf(s, sizeof s, "$%.1fM", s_c.salary / 1e6);
+    else snprintf(s, sizeof s, "$%dK", s_c.salary / 1000);
+    snprintf(b, sizeof b, "Bank %s  (%s/yr)", m, s);
     h_put(s_h.rowlab[SCR_PC][PC_ROW_BANK], b);
     if (s_c.tier >= 2) snprintf(b, sizeof b, "You own the Crib");
     else {
@@ -2447,6 +2579,8 @@ static void buy(void)
     s_h.hot = HS_DOOR;
     leave(0);                                     /* back to Career Home: the home comes back as the new one */
 }
+
+#include "nfl2k5_mycareer_week.inc.c"
 
 static void mh_event(int scr, int msg, uint32_t fsm)
 {
@@ -2537,7 +2671,7 @@ static void mh_fn(void)
     else if (off == 0xC04u) mirror_next(fsm);
     else {
         int scr = (int)((off - 0x800u) / 0x40u), row = (int)(((off - 0x800u) % 0x40u) / 4u);
-        if (scr > 0 && scr < SCREENS && row < 5 && !s_h.leaving) {
+        if (scr > 0 && scr < SCREENS && row < ROWS && !s_h.leaving) {
             uint32_t act = k_rows[scr][row].action;
             MH_LOG("row %s\n", k_rows[scr][row].label);
             if (act == ACT_INFO) sound(SND_CURSOR);
@@ -2548,6 +2682,13 @@ static void mh_fn(void)
                 gcall(sub_0006E400, fsm, 0);          /* back to the room, the shop over it */
             }
             else if (act == ACT_AGENT || act == ACT_COACH) { sound(SND_SELECT); call_open(fsm, act == ACT_COACH); }
+            else if (act == ACT_FACILITY) { sound(SND_SELECT); gcall(sub_0006E390, fsm, s_h.header[SCR_FAC]); }
+            else if (act == ACT_FAC) facility_action(fsm, row);
+            else if (act == ACT_STATUS || act == ACT_UPGRADE) {
+                sound(SND_SELECT);
+                gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]);       /* back to the room, the panel over it */
+                panel_open(act == ACT_STATUS ? P_STATUS : P_UPGRADE);
+            }
             else if (act == ACT_APPEAR || act == ACT_ATTR) { sound(SND_SELECT); leave(act == ACT_ATTR ? MH_MIRROR_ATTR : MH_MIRROR_LOOK); }
             else { sound(SND_SELECT); leave(act); }
         }
@@ -2600,8 +2741,10 @@ static uint32_t ih_handler(void)
         if (rec >= 0x10000u && rec < 0xF0000000u) { career_load(rec); career_pay(rec); }
     }
     fprintf(stderr, "[MCHOME] Career Home on top: pushing the home (%s)\n", k_tier_name[s_c.tier]);
+    if (s_h.host && s_built_tier != s_c.tier) s_room_rebuild = 1;          /* a new home since the last build */
     if (room_load()) { s_h.manual = 1; return 0; }  /* no room: the pack's list stays */
     gcall(sub_0006E390, fsm, s_h.header[SCR_HUB]);
+    week_on_home();
     return SD_HANDLER_RET;
 }
 
@@ -2663,7 +2806,7 @@ void nfl2k5_mc_home_install(void)
     s_h.phone_at[0] = 2560.0f; s_h.phone_at[1] = 8.0f; s_h.phone_at[2] = -1150.0f;
     { const char *p = getenv("NFL2K5_MC_HOME_PHONE_AT"); if (p) sscanf(p, "%f %f %f", &s_h.phone_at[0], &s_h.phone_at[1], &s_h.phone_at[2]); }
     ini_path();
-    s_h.size = 32768u;
+    s_h.size = 65536u;
     s_h.mem = xbox_HeapAlloc(s_h.size, 16);
     if (!s_h.mem) return;
     s_h.camobj = h_alloc(0x2C0, 16);
@@ -2694,6 +2837,7 @@ void nfl2k5_mc_home_install(void)
     s_h.w_prompt = h_wstr("|CROSS| Select   |CIRCLE| Career Menu");
     s_h.w_prompt_menu = h_wstr("|CROSS| Select");
     for (i = 0; i < 16; i++) s_h.wstr[i] = h_buf("");
+    for (i = 0; i < (int)(sizeof s_w.w / sizeof s_w.w[0]); i++) s_w.w[i] = h_buf("");
     for (i = 0; i < HOTS; i++) { s_h.w_name[i] = h_wstr(k_hot_name[i]); s_h.w_what[i] = h_wstr(k_hot_what[i]); }
     for (i = 0; i < SCREENS; i++) s_h.header[i] = h_alloc(MH_ROW, 4);
     /* The hub and the call screen: the Crib's events-only handler, no rows, no layout. */
@@ -2701,14 +2845,14 @@ void nfl2k5_mc_home_install(void)
     for (r = 0; r < 0x2Cu; r += 4) MEM32(s_h.header[SCR_CALL] + r) = MEM32(CRIB_DESC + r);
     /* The lists: the template's list, flags 0x10 (Back pops, no backdrop). */
     for (i = SCR_DOOR; i < SCR_CALL; i++) {
-        static const int title_of[SCREENS] = { 0, HS_DOOR, HS_COMPUTER, HS_PHONE, HS_MIRROR, 0 };
+        static const int title_of[SCREENS] = { 0, HS_DOOR, HS_COMPUTER, HS_PHONE, HS_MIRROR, -1, 0 };
         int n = 0, k;
         uint32_t rows;
-        while (n < 5 && k_rows[i][n].label) n++;
-        if (i == SCR_PC && !s_h.host && n > 4) n = 4;        /* no Furniture Shop without the host-drawn room */
+        while (n < ROWS && k_rows[i][n].label) n++;
+        if (i == SCR_PC && !s_h.host && n > 5) n = 5;        /* no Furniture Shop without the host-drawn room */
         rows = h_alloc(MH_ROW * (uint32_t)(n + 1), 4);
         for (r = 0; r < 0x2Cu; r += 4) MEM32(s_h.header[i] + r) = MEM32(FEATURES + r);
-        MEM32(s_h.header[i] + 0x00) = h_wstr(k_hot_name[title_of[i]]);
+        MEM32(s_h.header[i] + 0x00) = h_wstr(title_of[i] < 0 ? "Practice Facility" : k_hot_name[title_of[i]]);
         MEM32(s_h.header[i] + 0x0C) = 0;
         MEM32(s_h.header[i] + 0x10) = rows;
         MEM32(s_h.header[i] + 0x28) = 0x10u;

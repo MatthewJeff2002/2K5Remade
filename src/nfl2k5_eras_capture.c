@@ -551,6 +551,10 @@ void nfl2k5_eras_game_final(uint32_t home_points, uint32_t away_points)
     uint32_t old_state = rd32(FLOW_STATE), clock_object;
     ErasSnapshot *copy;
     HANDLE h;
+    if (old_state != 0x0Au) {   /* MyCareer: the game the interview and press conference talk about */
+        extern void nfl2k5_mc_home_game_final(uint32_t, uint32_t);
+        nfl2k5_mc_home_game_final(home_points, away_points);
+    }
     if (!s_armed) {
         ERAS_LOG("[ERAS] final ignored (not armed): home=%u away=%u old_state=0x%02X period=%u\n",
                  home_points, away_points, old_state, rd32(PERIOD));

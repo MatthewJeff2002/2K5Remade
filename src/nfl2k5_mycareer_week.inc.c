@@ -1,0 +1,1550 @@
+/* MyCareer week: the career's standing, the Practice Facility, post-game interview and press
+ * conference (included by nfl2k5_mycareer_home.c; shares its guest helpers and state).
+ *
+ *  - Four meters in our own save (careers.ini): Coach Trust, Teammate Chemistry, Fan Support,
+ *    Player Happiness, 0..100, 50 to start. Their effects: Coach Trust scales the points a drill
+ *    pays (x0.8 .. x1.2); Teammate Chemistry 70+ pays a weekly captain's bonus point; Fan Support
+ *    above 60 pays a weekly endorsement into the bank; Player Happiness and Coach Trust change
+ *    what the agent and the coach say on the phone. Shown on the computer (Career Status).
+ *  - The Practice Facility (Front Door > Leave for the Practice Facility): Open Practice is the
+ *    pack's own Practice row. Position Training arms one of our drills and starts the same
+ *    practice; every snap the MyPlayer's live stats (the title's accessor, scope 0) are read,
+ *    five snaps are one attempt, scored from what changed. The week's payout per drill falls
+ *    with repetitions (3 full, 3 at 60 %, 3 at 30 %, then nothing) and the week has a cap;
+ *    everything resets when the league week moves on. A practice "day" is one session.
+ *  - Points buy ratings (record +0x36..: the game's own 28 ratings) on the Upgrade screen.
+ *  - Film Room: the next opponent from the league schedule (0xE57C40 grid), its last result
+ *    (quarter scores 0xE587F0), its roster and season stats (scope 11). A quiz built from that.
+ *    The game keeps no play-by-play or replay of games it simulated, so there is nothing to
+ *    replay: the quiz says what it is built from.
+ *  - After a MyCareer game (the final whistle, nfl2k5_mc_home_game_final from the Eras capture
+ *    hook): a sideline interview with a fictional reporter, then a press conference with a
+ *    fictional reporter of a fictional outlet. Questions come from the game's real stats; the
+ *    answers move the meters, shown with arrows. Text only (no generated voices); every line
+ *    goes through call_line() for a later voice player. */
+
+extern int nfl2k5_guest_player_stat_scope(uint32_t player, uint32_t selector, uint32_t scope, double *out);
+extern int nfl2k5_guest_team_stat(uint32_t team, uint32_t selector, uint32_t scope, double *out);
+static const char *const k_meter_name[METERS] = { "Coach Trust", "Teammate Chemistry", "Fan Support", "Player Happiness" };
+
+enum { P_NONE, P_STATUS, P_DRILLS, P_RESULT, P_UPGRADE, P_FILM, P_INTERVIEW, P_PRESSER, P_FACILITY };
+
+/* selectors (data/eras/stat_selectors_2k5.json, docs/eras/research/RESULT-CAPTURE.md) */
+#define S_CMP 0x04
+#define S_ATT 0x23
+#define S_PYD 0x4C
+#define S_PTD 0x40
+#define S_INT 0x16
+#define S_PLNG 0x1F
+#define S_CAR 0x03
+#define S_RYD 0x50
+#define S_RTD 0x3F
+#define S_RLNG 0x1A
+#define S_FUM 0x0F
+#define S_YAH 0x60     /* yards after first hit */
+#define S_REC 0x2E
+#define S_CYD 0x4F
+#define S_CTD 0x3E
+#define S_CLNG 0x1B
+#define S_YAC 0x44
+#define S_TKL 0x32
+#define S_SCK 0xB8
+#define S_DINT 0x17
+#define S_FF 0x11
+#define S_TFL 0x34
+#define S_TIP 0x22
+#define S_FGM 0xC8
+#define S_FGA 0xC7
+#define S_FLNG 0x1C
+#define S_XPM 0x58
+#define S_PUNT 0x2B
+#define S_PNYD 0x4E
+#define S_IN20 0x2D
+
+enum { W_QB, W_RB, W_WR, W_TE, W_DL, W_LB, W_DB, W_OL, W_K, W_P, W_GROUPS };
+static const char *const k_group_name[W_GROUPS] = { "Quarterback", "Running Back", "Receiver", "Tight End", "Defensive Line",
+                                                    "Linebacker", "Defensive Back", "Offensive Line", "Kicker", "Punter" };
+static int w_group(unsigned p)
+{
+    switch (p) {
+    case 0: return W_QB;
+    case 1: return W_K;
+    case 2: return W_P;
+    case 3: return W_WR;
+    case 7: case 8: return W_RB;
+    case 9: return W_TE;
+    case 4: case 5: case 6: return W_DB;
+    case 10: case 11: return W_LB;
+    case 12: case 13: case 14: return W_OL;
+    default: return W_DL;
+    }
+}
+
+/* The stats one group's drills, interview and grade read (index = slot in the Stats vector). */
+#define NSEL 10
+static const uint8_t k_wsel[W_GROUPS][NSEL] = {
+    /* QB */ { S_CMP, S_ATT, S_PYD, S_PTD, S_INT, S_PLNG, S_CAR, S_RYD, S_RTD, 0 },
+    /* RB */ { S_CAR, S_RYD, S_RTD, S_RLNG, S_FUM, S_YAH, S_REC, S_CYD, S_CTD, 0 },
+    /* WR */ { S_REC, S_CYD, S_CTD, S_CLNG, S_FUM, S_YAC, 0 },
+    /* TE */ { S_REC, S_CYD, S_CTD, S_CLNG, S_FUM, S_YAC, 0 },
+    /* DL */ { S_TKL, S_SCK, S_DINT, S_FF, S_TFL, S_TIP, 0 },
+    /* LB */ { S_TKL, S_SCK, S_DINT, S_FF, S_TFL, S_TIP, 0 },
+    /* DB */ { S_TKL, S_SCK, S_DINT, S_FF, S_TFL, S_TIP, 0 },
+    /* OL */ { S_CAR, S_ATT, S_RYD, S_PYD, 0 },           /* the team's (offence); slot 4 = sacks allowed */
+    /* K  */ { S_FGM, S_FGA, S_FLNG, S_XPM, 0 },
+    /* P  */ { S_PUNT, S_PNYD, S_IN20, 0 },
+};
+
+/* ---- drills ----------------------------------------------------------------------------
+ * Our own drills (names and rules are ours). An attempt is five snaps of practice; its score is
+ * a weighted sum of what the MyPlayer's stats gained over those snaps. */
+typedef struct { const char *name, *what; int group; int8_t slot[3]; float wt[3]; float gold, silver, bronze; } Drill;
+static const Drill k_drills[] = {
+    { "Pocket Rhythm",   "Complete passes. Picks cost you.",            W_QB, { 0, 4, -1 }, { 10, -15 }, 40, 30, 20 },
+    { "Vertical Ladder", "Air yards: push the ball downfield.",          W_QB, { 2, 4, -1 }, { 1, -20 }, 80, 55, 30 },
+    { "Red Zone Reads",  "Touchdown throws, no turnovers.",              W_QB, { 3, 0, 4 }, { 25, 4, -25 }, 50, 30, 15 },
+    { "Downhill Reps",   "Rushing yards. Protect the ball.",             W_RB, { 1, 4, -1 }, { 1, -20 }, 35, 22, 12 },
+    { "Second Effort",   "Yards after the first hit.",                   W_RB, { 5, 1, -1 }, { 1.5f, 0.3f }, 25, 15, 8 },
+    { "Backfield Hands", "Catches out of the backfield.",                W_RB, { 6, 7, -1 }, { 8, 0.5f }, 30, 20, 10 },
+    { "Route Tree",      "Catch the ball. Every rep counts.",            W_WR, { 0, 4, -1 }, { 10, -20 }, 40, 30, 20 },
+    { "Over The Top",    "Receiving yards.",                             W_WR, { 1, 4, -1 }, { 1, -20 }, 80, 50, 25 },
+    { "Yards After",     "Make the first man miss after the catch.",    W_WR, { 5, 0, -1 }, { 1.5f, 3 }, 30, 18, 9 },
+    { "Seam Work",       "Catches between the hashes.",                  W_TE, { 0, 1, -1 }, { 8, 0.5f }, 40, 26, 14 },
+    { "Paydirt",         "Score: touchdown catches.",                    W_TE, { 2, 0, -1 }, { 25, 5 }, 40, 25, 10 },
+    { "Pursuit Angles",  "Make tackles.",                                W_DL, { 0, 4, -1 }, { 10, 10 }, 30, 20, 10 },
+    { "Get Home",        "Sacks, and tackles for a loss.",               W_DL, { 1, 4, 0 }, { 30, 12, 3 }, 40, 25, 12 },
+    { "Pursuit Angles",  "Make tackles.",                                W_LB, { 0, 4, -1 }, { 10, 10 }, 30, 20, 10 },
+    { "Blitz Timing",    "Sacks and stops behind the line.",             W_LB, { 1, 4, 0 }, { 30, 12, 3 }, 35, 22, 10 },
+    { "Ball Hawk",       "Picks and tipped passes.",                     W_DB, { 2, 5, 0 }, { 30, 12, 2 }, 30, 18, 8 },
+    { "Open Field",      "Tackles in space.",                            W_DB, { 0, 3, -1 }, { 10, 15 }, 30, 20, 10 },
+    { "Lane Builder",    "Team rushing yards behind you.",               W_OL, { 2, 0, -1 }, { 1, 0 }, 30, 18, 8 },
+    { "Clean Pocket",    "Pass plays with no sack.",                     W_OL, { 1, 4, -1 }, { 8, -25 }, 30, 20, 10 },
+    { "Pressure Kicks",  "Field goals made.",                            W_K,  { 0, 1, 3 }, { 30, -10, 5 }, 70, 45, 20 },
+    { "Coffin Corner",   "Punts inside the 20.",                         W_P,  { 2, 1, -1 }, { 25, 0.15f }, 50, 30, 15 },
+};
+#define NDRILLS ((int)(sizeof k_drills / sizeof k_drills[0]))
+#define DRILL_SNAPS 5
+#define WEEK_CAP 30                                  /* points a week from drills */
+static const int k_pay_pct[4] = { 100, 60, 30, 0 };  /* by repetition: 1-3, 4-6, 7-9, 10+ */
+#define DAYS 5
+static const char *const k_day[DAYS + 1] = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Game day" };
+
+/* ---- upgrades: the record's 28 ratings (+0x36), the ones each group buys -------------------- */
+static const char *const k_rating[28] = { "Speed", "Agility", "Arm Strength", "Stamina", "Kick Power", "Durability", "Strength",
+    "Jumping", "Coverage", "Route Running", "Tackle", "Break Tackle", "Accuracy", "Read Coverage", "Catch", "Run Block",
+    "Pass Block", "Ball Security", "Pass Rush", "Run Coverage", "Kick Accuracy", "Kicking Style", "Leadership", "Power Run",
+    "Composure", "Scramble", "Consistency", "Aggressiveness" };
+static const int8_t k_upg[W_GROUPS][8] = {
+    /* QB */ { 2, 12, 13, 24, 25, 0, 22, -1 },
+    /* RB */ { 0, 1, 11, 17, 6, 14, 3, -1 },
+    /* WR */ { 0, 1, 14, 9, 7, 11, 17, -1 },
+    /* TE */ { 14, 9, 15, 16, 6, 0, 11, -1 },
+    /* DL */ { 6, 18, 10, 0, 1, 19, 27, -1 },
+    /* LB */ { 10, 19, 8, 0, 18, 6, 22, -1 },
+    /* DB */ { 8, 0, 1, 7, 10, 14, 19, -1 },
+    /* OL */ { 15, 16, 6, 1, 3, 26, -1, -1 },
+    /* K  */ { 4, 20, 24, 26, -1, -1, -1, -1 },
+    /* P  */ { 4, 20, 24, 26, -1, -1, -1, -1 },
+};
+static int upg_cost(int r) { return r < 60 ? 1 : r < 70 ? 2 : r < 80 ? 3 : r < 90 ? 4 : 5; }
+
+/* ---- state ------------------------------------------------------------------------------- */
+typedef struct {
+    int valid, week, group, us, them, won, home;
+    uint32_t rec;
+    double v[NSEL];
+    char opp[40], me[40];
+} PostGame;
+
+typedef struct { char q[160]; char a[4][64]; int8_t d[4][4]; int bonus[4]; int na; } QA;
+
+static struct {
+    int panel, pick, top, phase, done;
+    float t;
+    uint32_t w[56];
+    int wn;
+    char msg[120];
+    /* the drill session (practice) */
+    int armed;                     /* drill index + 1 */
+    int snaps, attempts, in_play, best_medal;
+    uint32_t flow_prev, rec;
+    double base[NSEL], snap0[NSEL];
+    float score;                   /* this attempt so far */
+    int earned;                    /* points this session */
+    char log[6][80];               /* the session's attempts */
+    int nlog;
+    int pending_result;            /* back from practice: show the session */
+    int configured;                /* the practice's Scrimmage Settings were set up for the drill */
+    char flash[96];                /* the last attempt's result, on the drill banner a few seconds */
+    DWORD flash_until;
+    /* post-game */
+    PostGame pg;
+    QA qa[4];
+    int nqa, qi, chosen, reporter;
+    int delta[4];                  /* the last answer's change, shown with arrows */
+    int sum[4];                    /* the whole session's change */
+    /* film room */
+    QA film[5];
+    int nfilm, film_right;
+    char film_src[120];
+} s_w;
+
+static int week_panel(void) { return s_w.panel; }
+
+static void meter_add(int m, int d)
+{
+    s_c.meter[m] += d;
+    if (s_c.meter[m] < 0) s_c.meter[m] = 0;
+    if (s_c.meter[m] > 100) s_c.meter[m] = 100;
+}
+
+/* text: the next of our own UTF-16 buffers (they must last the frame) */
+static void tx(const char *s, float x, float y, uint32_t argb)
+{
+    uint32_t w;
+    if (s_w.wn >= (int)(sizeof s_w.w / sizeof s_w.w[0]) || !s_w.w[0]) return;
+    w = s_w.w[s_w.wn++];
+    h_put(w, s);
+    text(w, 0, x, y, argb);
+}
+
+static int wrap_lines(const char *s, int cols, char out[][STR_CHARS], int max)
+{
+    int line = 0;
+    while (*s && line < max) {
+        int n = (int)strlen(s), cut = n;
+        if (n > cols) { for (cut = cols; cut > 0 && s[cut] != ' '; cut--) ; if (cut == 0) cut = cols; }
+        snprintf(out[line], STR_CHARS, "%.*s", cut, s);
+        s += cut;
+        while (*s == ' ') s++;
+        line++;
+    }
+    return line;
+}
+
+static void tx_wrap(const char *s, int cols, float x, float y, float step, int max, uint32_t argb)
+{
+    char l[8][STR_CHARS];
+    int n = wrap_lines(s, cols, l, max > 8 ? 8 : max), i;
+    for (i = 0; i < n; i++) tx(l[i], x, y + step * (float)i, argb);
+}
+
+/* an up or down arrow from stacked bars (the UI has rects only), centred on (x, y) */
+static void arrow(float x, float y, int up, uint32_t argb)
+{
+    int i;
+    for (i = 0; i < 5; i++) {
+        float w = 2.0f + 2.4f * (float)i, yy = up ? y - 6.0f + 2.4f * (float)i : y + 6.0f - 2.4f * (float)i;
+        rect(x - w * 0.5f, yy, w, 2.6f, argb);
+    }
+    rect(x - 1.6f, up ? y + 5.0f : y - 9.0f, 3.2f, 4.0f, argb);
+}
+
+/* ---- the MyPlayer and his team ------------------------------------------------------------ */
+static uint32_t me_rec(void)
+{
+    uint32_t r = MEM32(SD_PLAYER);
+    return r >= 0x10000u && r < 0x04000000u ? r : 0;
+}
+
+static void team_label(uint32_t slot, char *b, size_t n)
+{
+    char city[32] = "", nick[32] = "";
+    if (!slot) { snprintf(b, n, "your opponent"); return; }
+    wtoa(res_ptr(slot + 0x138u), city, sizeof city);
+    wtoa(res_ptr(slot + 0x104u), nick, sizeof nick);
+    snprintf(b, n, "%s%s%s", city, city[0] && nick[0] ? " " : "", nick);
+    if (!b[0]) snprintf(b, n, "your opponent");
+}
+
+static void team_nick(uint32_t slot, char *b, size_t n)
+{
+    b[0] = 0;
+    if (slot) wtoa(res_ptr(slot + 0x104u), b, n);
+    if (!b[0]) snprintf(b, n, "them");
+}
+
+/* live stats of a player: the title's accessor (scope 0 this match, 11 the season) */
+static int read_group(uint32_t rec, int group, uint32_t scope, double v[NSEL])
+{
+    int i, ok = 1;
+    memset(v, 0, sizeof(double) * NSEL);
+    if (group == W_OL) {
+        /* the team's: our side's match team record (find_side as the HUD) */
+        int side;
+        for (side = 0; side < 2; side++) {
+            uint32_t t = MEM32((side ? 0x00E5FC20u : 0x00E5FC60u) + 0x1Cu), k, cnt;
+            if (t < 0x10000u || t >= 0x04000000u) continue;
+            cnt = MEM8(t + 0x11Cu);
+            for (k = 0; k < cnt && k < 71; k++) if (MEM32(t + 4u * k) == rec || same_player(MEM32(t + 4u * k), rec)) break;
+            if (k >= cnt || k >= 71) continue;
+            for (i = 0; i < 4; i++) if (!nfl2k5_guest_team_stat(t, k_wsel[W_OL][i], scope, &v[i])) ok = 0;
+            {
+                uint32_t o = MEM32((side ? 0x00E5FC60u : 0x00E5FC20u) + 0x1Cu);
+                if (o >= 0x10000u && o < 0x04000000u) nfl2k5_guest_team_stat(o, S_SCK, scope, &v[4]);
+            }
+            return ok;
+        }
+        return 0;
+    }
+    for (i = 0; i < NSEL && k_wsel[group][i]; i++)
+        if (!nfl2k5_guest_player_stat_scope(rec, k_wsel[group][i], scope, &v[i])) ok = 0;
+    return ok;
+}
+
+/* The MyPlayer in the match on now. A match holds copies of the players' records (its team-data
+ * records 0xB30864 home / 0xB30A58 away, 0x54-byte players), so the roster record is found by
+ * what the copy keeps: names, position, birth date and jersey. Returns the copy (0: not in it)
+ * and the side: 1 home (0xE5FC20), 0 away. */
+static int same_player(uint32_t a, uint32_t b)
+{
+    char fa[32], fb[32], la[32], lb[32];
+    if (a == b) return 1;
+    if (a < 0x10000u || a >= 0x04000000u || MEM8(a + 0x35u) != MEM8(b + 0x35u)) return 0;
+    rec_name(a, 0x10, fa, sizeof fa); rec_name(b, 0x10, fb, sizeof fb);
+    rec_name(a, 0x14, la, sizeof la); rec_name(b, 0x14, lb, sizeof lb);
+    return fa[0] && !strcmp(fa, fb) && !strcmp(la, lb) && MEM8(a + 0x1Au) == MEM8(b + 0x1Au);
+}
+
+static uint32_t match_copy(uint32_t rec, int *side_out)
+{
+    int side;
+    if (!rec) return 0;
+    for (side = 0; side < 2; side++) {
+        uint32_t t = MEM32((side ? 0x00E5FC20u : 0x00E5FC60u) + 0x1Cu), k, cnt;
+        if (t < 0x10000u || t >= 0x04000000u) continue;
+        cnt = MEM8(t + 0x11Cu);
+        for (k = 0; k < cnt && k < 71; k++) {
+            uint32_t p = MEM32(t + 4u * k);
+            if (p >= 0x10000u && p < 0x04000000u && same_player(p, rec)) { if (side_out) *side_out = side; return p; }
+        }
+    }
+    return 0;
+}
+
+static int match_side(uint32_t rec)
+{
+    int side = -1;
+    return match_copy(rec, &side) ? side : -1;
+}
+
+/* ---- the league schedule (Franchise grid, docs/eras/research/FRANCHISE-SCREEN-COPY.md) ------ */
+#define GRID      0x00E57C40u
+#define GRID_PTS  0x00E587F0u
+#define TEAMPTRS  0x00E5786Cu
+static uint32_t grid_team(int idx) { uint32_t p = idx >= 0 && idx < 34 ? MEM32(TEAMPTRS + 4u * (uint32_t)idx) : 0; return p >= 0x10000u && p < 0x04000000u ? p : 0; }
+
+static int grid_index_of(uint32_t slot)
+{
+    int i;
+    for (i = 0; i < 34; i++) if (slot && grid_team(i) == slot) return i;
+    return -1;
+}
+
+/* a team's game in a week: slot in the row and whether it was home; -1 none */
+static int grid_find(int week, int team, int *home, int *opp)
+{
+    int s;
+    for (s = 0; s < 17; s++) {
+        uint32_t c = GRID + ((uint32_t)week * 17u + (uint32_t)s) * 8u;
+        int type = MEM8(c), h = MEM8(c + 1u), a = MEM8(c + 2u);
+        if (type == 7) break;
+        if (h == team || a == team) { if (home) *home = h == team; if (opp) *opp = h == team ? a : h; return s; }
+    }
+    return -1;
+}
+
+static int grid_score(int week, int slot, int home_side)
+{
+    uint32_t c = GRID_PTS + ((uint32_t)week * 17u + (uint32_t)slot) * 10u + (home_side ? 0u : 5u);
+    int k, t = 0;
+    for (k = 0; k < 5; k++) t += MEM8(c + (uint32_t)k);
+    return t;
+}
+
+/* ---- the meters on the computer and on the phone ------------------------------------------- */
+static void meter_bar(float x, float y, int m)
+{
+    char b[48];
+    int v = s_c.meter[m];
+    uint32_t col = v >= 70 ? 0xFF2FD27Eu : v >= 45 ? 0xFF39A8FFu : v >= 30 ? 0xFFFFC233u : 0xFFFF4848u;
+    rect(x, y, 200.0f, 12.0f, 0xFF4A4A5Cu);
+    rect(x, y, 2.0f * (float)v, 12.0f, col);
+    (void)b;
+}
+
+static const char *meter_word(int v) { return v >= 80 ? "Excellent" : v >= 65 ? "Good" : v >= 45 ? "Steady" : v >= 30 ? "Shaky" : "Poor"; }
+
+/* the agent's and the coach's mood lines (call_answer and the greetings use these) */
+static const char *coach_mood(void)
+{
+    int v = s_c.meter[M_COACH];
+    return v >= 75 ? "I trust you. You've earned it." : v >= 55 ? "You're heading the right way." : v >= 35
+           ? "I need to see more from you." : "Right now you're not giving me reasons to play you.";
+}
+static const char *agent_mood(void)
+{
+    int h = s_c.meter[M_HAPPY], f = s_c.meter[M_FANS];
+    if (f >= 75) return "Sponsors are calling. The fans love you.";
+    if (h < 30) return "You sound fed up. Say the word and I'll start making calls.";
+    if (h >= 70) return "You sound happy. That plays well in negotiations.";
+    return "Keep stacking good weeks and the money follows.";
+}
+
+/* ---- the week --------------------------------------------------------------------------- */
+static void week_rollover(int from, int to)
+{
+    long long endorse = 0;
+    int i;
+    if (s_c.meter[M_FANS] > 60) endorse = (long long)(s_c.meter[M_FANS] - 60) * 1500 * (to - from);
+    if (endorse > 0) s_c.bank += endorse;
+    if (s_c.meter[M_TEAM] >= 70) { s_c.sp += to - from; s_c.sp_total += to - from; }
+    for (i = 0; i < 24; i++) s_c.reps[i] = 0;
+    s_c.wk_earned = 0;
+    s_c.dday = 0;
+    s_c.dweek = to;
+    fprintf(stderr, "[MCHOME] week %d -> %d: drills reset, endorsements +$%lld (fans %d), captain bonus %s (chemistry %d), points %d\n",
+            from, to, endorse, s_c.meter[M_FANS], s_c.meter[M_TEAM] >= 70 ? "yes" : "no", s_c.meter[M_TEAM], s_c.sp);
+}
+
+static int drill_pct(int d) { int r = s_c.reps[d], k = r / 3; return k_pay_pct[k > 3 ? 3 : k]; }
+
+static const char *drill_status(int d, char *b, size_t n)
+{
+    int r = s_c.reps[d], pct = drill_pct(d), left = 3 - r % 3;
+    if (s_c.wk_earned >= WEEK_CAP) snprintf(b, n, "Week's points maxed");
+    else if (pct == 100) snprintf(b, n, "Full pay (%d left)", left);
+    else if (pct == 60) snprintf(b, n, "Reduced (%d left)", left);
+    else if (pct == 30) snprintf(b, n, "Low (%d left)", left);
+    else snprintf(b, n, "Maxed for this week");
+    return b;
+}
+
+static int my_group(void)
+{
+    uint32_t r = me_rec();
+    return r ? w_group(MEM8(r + 0x35u) > 16 ? 16 : MEM8(r + 0x35u)) : W_QB;
+}
+
+static int drills_for(int group, int out[], int max)
+{
+    int i, n = 0;
+    for (i = 0; i < NDRILLS && n < max; i++) if (k_drills[i].group == group) out[n++] = i;
+    if (!n && group == W_TE) return drills_for(W_WR, out, max);
+    return n;
+}
+
+/* ---- the drill session: per snap, from the pad poll ---------------------------------------- */
+static float drill_value(const Drill *d, const double now[NSEL], const double from[NSEL])
+{
+    float s = 0.0f;
+    int k;
+    for (k = 0; k < 3; k++) if (d->slot[k] >= 0) s += d->wt[k] * (float)(now[d->slot[k]] - from[d->slot[k]]);
+    return s;
+}
+
+static void drill_attempt_done(void)
+{
+    const Drill *d = &k_drills[s_w.armed - 1];
+    int di = s_w.armed - 1, medal = s_w.score >= d->gold ? 3 : s_w.score >= d->silver ? 2 : s_w.score >= d->bronze ? 1 : 0;
+    int base = medal == 3 ? 6 : medal == 2 ? 4 : medal == 1 ? 2 : 0, pct = drill_pct(di), pts;
+    float trust = 1.0f + (float)(s_c.meter[M_COACH] - 50) / 250.0f;
+    static const char *const mname[4] = { "No medal", "Bronze", "Silver", "Gold" };
+    pts = (int)floorf((float)base * (float)pct / 100.0f * trust + 0.5f);
+    if (base && pct && pts < 1) pts = 1;
+    if (s_c.wk_earned + pts > WEEK_CAP) pts = WEEK_CAP - s_c.wk_earned;
+    if (pts < 0) pts = 0;
+    if (medal) s_c.reps[di]++;
+    s_c.sp += pts; s_c.sp_total += pts; s_c.wk_earned += pts;
+    s_w.earned += pts;
+    s_w.attempts++;
+    if (medal > s_w.best_medal) s_w.best_medal = medal;
+    if (s_w.nlog < 6) snprintf(s_w.log[s_w.nlog++], sizeof s_w.log[0], "Attempt %d: score %.0f  %s  +%d pts (%d%% pay)", s_w.attempts,
+                               s_w.score, mname[medal], pts, pct);
+    snprintf(s_w.flash, sizeof s_w.flash, "ATTEMPT %d: %s  +%d PTS", s_w.attempts, mname[medal], pts);
+    s_w.flash_until = GetTickCount() + 4000u;
+    if (medal >= 2) meter_add(M_COACH, 1);
+    career_save();
+    fprintf(stderr, "[MCHOME] drill %s attempt %d: score %.1f -> %s, pay %d%%, trust x%.2f, +%d points (week %d/%d, bank %d)\n",
+            d->name, s_w.attempts, s_w.score, mname[medal], pct, trust, pts, s_c.wk_earned, WEEK_CAP, s_c.sp);
+    s_w.score = 0.0f;
+}
+
+/* The pad poll (guest thread, every frame): a snap = the flow entering live play (14) and leaving
+ * it; the stats the snap changed are read when it ends. */
+#define FLOWS 0x00E602B8u
+#define SD_SCRIMMAGE 0x014F2828u                   /* the pack's Scrimmage Settings (practice) */
+static void drill_service(void)
+{
+    uint32_t flow = MEM32(FLOWS), rec;
+    double now[NSEL];
+    const Drill *d;
+    static uint32_t copy_of, copy;
+    static DWORD next_look;
+    if (!s_w.armed || !s_w.rec) { s_w.flow_prev = flow; return; }
+    if (copy_of != s_w.rec || GetTickCount() >= next_look) {     /* the match copy, looked up twice a second */
+        uint32_t was = copy;
+        copy = match_copy(s_w.rec, NULL); copy_of = s_w.rec; next_look = GetTickCount() + 500u;
+        if (!copy) { s_w.in_play = 0; }
+        if (copy != was) fprintf(stderr, "[MCHOME] drill: the MyPlayer's match copy %08X (record %08X, flow %u)\n", copy, s_w.rec, flow);
+    }
+    rec = copy;
+    if (!rec) { s_w.flow_prev = flow; return; }
+    d = &k_drills[s_w.armed - 1];
+    if (flow != s_w.flow_prev && s_h.log) MH_LOG("drill flow %u -> %u\n", s_w.flow_prev, flow);
+    if (flow == 14 && s_w.flow_prev != 14) {
+        if (!s_w.in_play) read_group(rec, d->group, 0, s_w.snap0);
+        s_w.in_play = 1;
+    } else if (s_w.in_play && (flow < 11 || flow == 11 || flow == 12 || flow > 18)) {     /* the next play is set (stats booked) */
+        float v;
+        int k;
+        s_w.in_play = 0;
+        read_group(rec, d->group, 0, now);
+        v = drill_value(d, now, s_w.snap0);
+        s_w.score += v;
+        s_w.snaps++;
+        fprintf(stderr, "[MCHOME] drill %s snap %d (flow %u): +%.1f, attempt %.1f; stats", d->name, s_w.snaps, flow, v, s_w.score);
+        for (k = 0; k < NSEL && (k_wsel[d->group][k] || (d->group == W_OL && k == 4)); k++) fprintf(stderr, " %.0f", now[k] - s_w.snap0[k]);
+        fprintf(stderr, "\n");
+        if (s_w.snaps % DRILL_SNAPS == 0) drill_attempt_done();
+    }
+    s_w.flow_prev = flow;
+}
+
+/* Any snap of practice with no drill armed: the stats, for the tests (NFL2K5_MC_HOME_LOG). */
+static void play_log_service(void)
+{
+    static uint32_t prev;
+    static double at_snap[NSEL];
+    uint32_t flow = MEM32(FLOWS), rec;
+    if (!s_h.log || s_w.armed) { prev = flow; return; }
+    rec = flow != prev ? match_copy(me_rec(), NULL) : 0;
+    if (rec) {
+        int g = my_group();
+        if (flow == 14 && prev != 14) read_group(rec, g, 0, at_snap);
+        else if (prev >= 14 && prev <= 18 && (flow == 11 || flow == 12 || flow < 11)) {
+            double v[NSEL];
+            int k;
+            read_group(rec, g, 0, v);
+            fprintf(stderr, "[MCHOME] play (mode %u, flow %u -> %u):", MEM32(0x00E5FF80u), prev, flow);
+            for (k = 0; k < 8; k++) fprintf(stderr, " %.0f", v[k] - at_snap[k]);
+            fprintf(stderr, " | totals");
+            for (k = 0; k < 8; k++) fprintf(stderr, " %.0f", v[k]);
+            fprintf(stderr, "\n");
+        }
+    }
+    prev = flow;
+}
+
+/* The drill banner for the in-game stat bar (nfl2k5_mycareer_hud.c draws it in practice). */
+int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns)
+{
+    const Drill *d;
+    if (!s_h.on || !s_w.armed || !s_w.rec || MEM32(FLOWS) < 5 || MEM32(FLOWS) > 18) return 0;
+    d = &k_drills[s_w.armed - 1];
+    snprintf(out, n, "DRILL  %s", d->name);
+    if (s_w.flash_until && GetTickCount() < s_w.flash_until) snprintf(sub, ns, "%s", s_w.flash);
+    else snprintf(sub, ns, "SNAP %d/%d   SCORE %.0f   GOLD %.0f   PTS %d", s_w.snaps % DRILL_SNAPS + 1, DRILL_SNAPS, s_w.score, d->gold, s_w.earned);
+    return 1;
+}
+
+static void drill_settings(uint32_t fsm, uint32_t desc);
+#define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
+void nfl2k5_mc_home_service(void)
+{
+    if (!s_h.on) return;
+    {   /* tests only: NFL2K5_MC_HOME_TEST_QUARTER=<minutes> keeps the game's quarter length (0xE6000C,
+         * read at match start) short, so a scripted MyCareer game reaches its final whistle */
+        static int q = -1;
+        if (q < 0) { const char *e = getenv("NFL2K5_MC_HOME_TEST_QUARTER"); q = e ? atoi(e) : 0; }
+        if (q > 0 && q <= 15 && MEM32(0x00E6000Cu) != (uint32_t)q) MEM32(0x00E6000Cu) = (uint32_t)q;
+    }
+    if (s_w.armed && !s_w.configured) {            /* the practice's Scrimmage Settings on top: set up the drill */
+        uint32_t idx = MEM32(MAIN_FSM + 0x100u);
+        if (idx < 0x20u && MEM32(MAIN_FSM + idx * 8u) == SD_SCRIMMAGE) { s_w.configured = 1; drill_settings(MAIN_FSM, SD_SCRIMMAGE); }
+    }
+    drill_service();
+    play_log_service();
+}
+
+static void drill_start(uint32_t fsm, int d)
+{
+    s_w.armed = d + 1;
+    s_w.rec = me_rec();
+    s_w.snaps = s_w.attempts = s_w.in_play = s_w.earned = s_w.nlog = s_w.best_medal = 0;
+    s_w.score = 0.0f;
+    s_w.flow_prev = MEM32(FLOWS);
+    s_w.pending_result = 1;
+    s_w.configured = 0;
+    if (s_c.dday < DAYS) s_c.dday++;
+    career_save();
+    fprintf(stderr, "[MCHOME] drill %s armed (%s practice, reps this week %d, pay %d%%), into the pack's Practice\n", k_drills[d].name,
+            k_day[s_c.dday - 1], s_c.reps[d], drill_pct(d));
+    s_w.panel = P_NONE;
+    (void)fsm;
+    leave(SD_ACT_PRACTICE);
+}
+
+/* ---- post-game: the final whistle ----------------------------------------------------------- */
+void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
+{
+    uint32_t rec, opp_t, my_t;
+    int side;
+    PostGame *p = &s_w.pg;
+    if (!s_h.on) return;
+    rec = me_rec();
+    if (!rec || MEM32(0x00E5FF80u) < 4u) return;           /* practice modes 0..3 */
+    side = -1;
+    {
+        uint32_t c = match_copy(rec, &side);
+        if (!c) { fprintf(stderr, "[MCHOME] final whistle: the MyPlayer is not in this match\n"); return; }
+        memset(p, 0, sizeof *p);
+        read_group(c, w_group(MEM8(rec + 0x35u) > 16 ? 16 : MEM8(rec + 0x35u)), 0, p->v);
+    }
+    p->rec = rec;
+    p->week = (int)MEM32(0x00E576B4u);
+    p->group = w_group(MEM8(rec + 0x35u) > 16 ? 16 : MEM8(rec + 0x35u));
+    p->home = side == 1;
+    p->us = (int)(p->home ? home_points : away_points);
+    p->them = (int)(p->home ? away_points : home_points);
+    p->won = p->us > p->them ? 1 : p->us < p->them ? -1 : 0;
+    my_t = MEM32((side ? 0x00E5FE68u : 0x00E5FE6Cu));
+    opp_t = MEM32((side ? 0x00E5FE6Cu : 0x00E5FE68u));
+    team_label(opp_t >= 0x10000u && opp_t < 0x04000000u ? opp_t : 0, p->opp, sizeof p->opp);
+    team_nick(my_t >= 0x10000u && my_t < 0x04000000u ? my_t : 0, p->me, sizeof p->me);
+    p->valid = 1;
+    fprintf(stderr, "[MCHOME] final whistle: week %d, %s %d - %d %s, MyPlayer group %s, stats %.0f %.0f %.0f %.0f %.0f %.0f\n",
+            p->week, p->me, p->us, p->them, p->opp, k_group_name[p->group], p->v[0], p->v[1], p->v[2], p->v[3], p->v[4], p->v[5]);
+}
+
+/* ---- the sideline interview and the press conference --------------------------------------- */
+static void qa_set(QA *q, const char *question)
+{
+    memset(q, 0, sizeof *q);
+    snprintf(q->q, sizeof q->q, "%s", question);
+}
+static void qa_add(QA *q, const char *a, int coach, int team, int fans, int happy, int bonus)
+{
+    if (q->na >= 4) return;
+    snprintf(q->a[q->na], sizeof q->a[0], "%s", a);
+    q->d[q->na][0] = (int8_t)coach; q->d[q->na][1] = (int8_t)team; q->d[q->na][2] = (int8_t)fans; q->d[q->na][3] = (int8_t)happy;
+    q->bonus[q->na] = bonus;
+    q->na++;
+}
+
+static const char *const k_reporters[][2] = {
+    { "Dana Whitfield", "Sideline Reporter" },
+    { "Marcus Bell", "Metro Sports Daily" },
+    { "Renee Castillo", "Gridiron Weekly" },
+    { "Theo Grant", "City Sports Radio" },
+    { "Alicia Moore", "Pro Football Insider" },
+};
+
+/* the biggest play of the game in the group's terms: its length (yards), what it was */
+static int big_play(const PostGame *p, const char **what)
+{
+    switch (p->group) {
+    case W_QB: *what = p->v[3] > 0 ? "touchdown throw" : "completion"; return (int)p->v[5];
+    case W_RB: *what = p->v[2] > 0 ? "touchdown run" : "run"; return (int)p->v[3];
+    case W_WR: case W_TE: *what = p->v[2] > 0 ? "touchdown catch" : "catch"; return (int)p->v[3];
+    default: *what = ""; return 0;
+    }
+}
+
+/* the interview: one question for the game the MyPlayer just had */
+static void interview_build(void)
+{
+    const PostGame *p = &s_w.pg;
+    const double *v = p->v;
+    const char *what = "";
+    char q[200];
+    int lng = big_play(p, &what), r = (int)(GetTickCount() / 7u) % 3;
+    QA *a = &s_w.qa[0];
+    s_w.nqa = 1;
+    s_w.reporter = 0;
+    if (lng >= 30 && what[0]) {
+        static const char *const f[3] = { "That %d-yard %s changed the game. What got you going on that one?",
+                                           "Walk me through the %d-yard %s. What did you see?",
+                                           "The %d-yard %s had this crowd on its feet. What happened there?" };
+        snprintf(q, sizeof q, f[r], lng, what);
+        qa_set(a, q);
+        qa_add(a, "The guys up front gave me time. That one's on them.", 3, 5, 1, 0, 0);
+        qa_add(a, "I saw it before the snap. I knew it was over.", -1, -2, 4, 3, 0);
+        qa_add(a, "Coach called the perfect play. We set it up all game.", 5, 2, 0, 0, 0);
+        qa_add(a, "That's what I do. Get used to it.", -3, -3, 6, 4, 0);
+    } else if (p->won > 0 && ((p->group == W_QB && v[3] >= 2) || ((p->group == W_RB || p->group == W_WR || p->group == W_TE) && v[1] >= 90) ||
+                              (p->group >= W_DL && p->group <= W_DB && (v[1] >= 1 || v[2] >= 1)))) {
+        snprintf(q, sizeof q, "Big day for you in a %d-%d win. Was this your best game?", p->us, p->them);
+        qa_set(a, q);
+        qa_add(a, "It's a team win. Everybody did their job.", 3, 5, 1, 0, 0);
+        qa_add(a, "Best so far. There's more coming.", 0, 0, 4, 3, 0);
+        qa_add(a, "I've been waiting for a day like this all year.", -1, 1, 3, 4, 0);
+    } else if (p->won < 0 && ((p->group == W_QB && v[4] >= 2) || v[4] >= 2 || (p->group != W_QB && p->group <= W_TE && v[4] >= 1))) {
+        snprintf(q, sizeof q, "Tough %d-%d loss, and the turnovers hurt. What went wrong?", p->us, p->them);
+        qa_set(a, q);
+        qa_add(a, "That's on me. I have to protect the ball.", 4, 4, 1, -2, 0);
+        qa_add(a, "We all had a bad day. Not just me.", -3, -4, -1, 1, 0);
+        qa_add(a, "No comment.", -2, -1, -4, 0, 0);
+    } else if (p->won < 0) {
+        snprintf(q, sizeof q, "%d-%d against %s. What do you take from this one?", p->us, p->them, p->opp);
+        qa_set(a, q);
+        qa_add(a, "We'll watch the film and get better. Simple.", 3, 3, 1, 0, 0);
+        qa_add(a, "I need the ball more. I can change games.", -4, -3, 2, 2, 0);
+        qa_add(a, "They were the better team today. Credit to them.", 1, 1, -1, -1, 0);
+    } else {
+        snprintf(q, sizeof q, "A %d-%d win over %s. How does it feel?", p->us, p->them, p->opp);
+        qa_set(a, q);
+        qa_add(a, "Great. A win is a win. On to next week.", 2, 2, 1, 1, 0);
+        qa_add(a, "We made it closer than it should have been.", 3, 0, 0, -1, 0);
+        qa_add(a, "Feels good. These fans were loud today.", 0, 1, 5, 2, 0);
+    }
+}
+
+/* the press conference: three questions from a fictional outlet */
+static void presser_build(void)
+{
+    const PostGame *p = &s_w.pg;
+    char q[200], m[32];
+    int r = 1 + (int)((GetTickCount() / 13u) % 4u);
+    QA *a;
+    s_w.reporter = r;
+    s_w.nqa = 0;
+    a = &s_w.qa[s_w.nqa++];
+    if (p->won > 0) snprintf(q, sizeof q, "You beat %s %d-%d. How big was this win for the locker room?", p->opp, p->us, p->them);
+    else if (p->won < 0) snprintf(q, sizeof q, "After a %d-%d loss to %s, is this team in trouble?", p->us, p->them, p->opp);
+    else snprintf(q, sizeof q, "A %d-%d tie with %s. How do you feel walking out of here?", p->us, p->them, p->opp);
+    qa_set(a, q);
+    qa_add(a, "This group sticks together. That's all that matters.", 2, 5, 1, 0, 0);
+    qa_add(a, "Ask the coaches. I just play.", -4, -1, -2, 1, 0);
+    qa_add(a, p->won > 0 ? "We can beat anybody. Write that down." : "We're fine. One game doesn't define us.", -1, 2, 4, 2, 0);
+    /* the second: the MyPlayer's own game */
+    a = &s_w.qa[s_w.nqa++];
+    {
+        const double *v = p->v;
+        switch (p->group) {
+        case W_QB: snprintf(q, sizeof q, "%.0f of %.0f for %.0f yards, %.0f touchdowns and %.0f picks. Grade your day.", v[0], v[1], v[2], v[3], v[4]); break;
+        case W_RB: snprintf(q, sizeof q, "%.0f carries for %.0f yards. Were the holes there today?", v[0], v[1]); break;
+        case W_WR: case W_TE: snprintf(q, sizeof q, "%.0f catches for %.0f yards. Are you getting enough targets?", v[0], v[1]); break;
+        case W_OL: snprintf(q, sizeof q, "The line gave up %.0f sacks today. What happened up front?", v[4]); break;
+        case W_K: snprintf(q, sizeof q, "%.0f of %.0f on field goals. How was the footing out there?", v[0], v[1]); break;
+        case W_P: snprintf(q, sizeof q, "%.0f punts, %.0f inside the twenty. Talk about the field position battle.", v[0], v[2]); break;
+        default: snprintf(q, sizeof q, "%.0f tackles and %.1f sacks today. What was working for you?", v[0], v[1]); break;
+        }
+    }
+    qa_set(a, q);
+    qa_add(a, "I left plays out there. I'll be better next week.", 4, 2, 0, -1, 0);
+    qa_add(a, "I want more. Feed me and we win.", -4, -3, 3, 3, 0);
+    qa_add(a, "The film will tell me. I'm always learning.", 3, 1, 0, 0, 1);
+    /* the third: the career (trade talk, contract, the next week) */
+    a = &s_w.qa[s_w.nqa++];
+    money(s_c.salary, m, sizeof m);
+    if (s_c.agent_req == 2)
+        qa_set(a, "There are reports your agent is shopping you. Do you want out?"),
+        qa_add(a, "I'm focused on this team. That's it.", 3, 3, 1, -2, 0),
+        qa_add(a, "My agent speaks for me. Ask him.", -3, -4, -2, 2, 0),
+        qa_add(a, "I want to win. If that's here, great.", 0, -1, 1, 1, 0);
+    else if (s_c.meter[M_HAPPY] < 35)
+        qa_set(a, "You haven't looked happy lately. What's going on?"),
+        qa_add(a, "Everything's fine. Just locked in.", 1, 1, 0, 2, 0),
+        qa_add(a, "I want a bigger role. Everybody knows that.", -4, -2, 1, 3, 0),
+        qa_add(a, "Some things need to change. Leave it there.", -3, -3, -1, 1, 0);
+    else
+        snprintf(q, sizeof q, "You're on %s a year. Are you worth it?", m),
+        qa_set(a, q),
+        qa_add(a, "Every penny. And I'll prove it every Sunday.", -1, 0, 4, 3, 0),
+        qa_add(a, "Money isn't why I play. Winning is.", 3, 4, 2, 0, 0),
+        qa_add(a, "That's a question for the front office.", -1, -1, -2, 0, 0);
+    fprintf(stderr, "[MCHOME] press conference: %s (%s), %d questions\n", k_reporters[r][0], k_reporters[r][1], s_w.nqa);
+}
+
+static void postgame_answer(int pick)
+{
+    const QA *a = &s_w.qa[s_w.qi];
+    int m;
+    for (m = 0; m < METERS; m++) { s_w.delta[m] = a->d[pick][m]; s_w.sum[m] += a->d[pick][m]; meter_add(m, a->d[pick][m]); }
+    if (a->bonus[pick]) { s_c.sp += a->bonus[pick]; s_c.sp_total += a->bonus[pick]; }
+    career_save();
+    call_line(2 + (s_w.panel == P_PRESSER), "answer", a->a[pick]);
+    fprintf(stderr, "[MCHOME] %s answer \"%s\": coach %+d team %+d fans %+d happy %+d, bonus %d -> %d/%d/%d/%d\n",
+            s_w.panel == P_PRESSER ? "press" : "interview", a->a[pick], a->d[pick][0], a->d[pick][1], a->d[pick][2], a->d[pick][3],
+            a->bonus[pick], s_c.meter[0], s_c.meter[1], s_c.meter[2], s_c.meter[3]);
+}
+
+/* ---- the Film Room ---------------------------------------------------------------------------- */
+static void film_add(const char *q, const char *right, const char *w1, const char *w2, const char *w3)
+{
+    QA *a;
+    const char *opts[4];
+    int k, at;
+    if (s_w.nfilm >= 5 || !right || !right[0]) return;
+    a = &s_w.film[s_w.nfilm++];
+    qa_set(a, q);
+    at = (int)((GetTickCount() >> 4) + (unsigned)s_w.nfilm * 7u) % 4;
+    opts[0] = w1; opts[1] = w2; opts[2] = w3;
+    for (k = 0; k < 4; k++) {
+        const char *o = k == at ? right : opts[k < at ? k : k - 1];
+        snprintf(a->a[k], sizeof a->a[0], "%s", o && o[0] ? o : "None of them");
+    }
+    a->na = 4;
+    a->bonus[at] = 1;                       /* the right answer */
+}
+
+static void player_name(uint32_t p, char *b, size_t n)
+{
+    char f[32], l[32];
+    rec_name(p, 0x10, f, sizeof f);
+    rec_name(p, 0x14, l, sizeof l);
+    snprintf(b, n, "%s %s", f, l);
+}
+
+/* A team's head coach as the phone names him: the coach record, unless SOFTDRINK's 2026 table
+ * (SD_COACHES, see coach_resolve) names someone else for that club. */
+static void coach_of(uint32_t slot, char *out, size_t n)
+{
+    uint32_t co = res_ptr(slot + 0x14Cu), r = MEM32(0x00B72918u), k;
+    char cf[32] = "", cl[32] = "", pack[32] = "";
+    int index = -1;
+    out[0] = 0;
+    if (co) { rec_name(co, 0x00, cf, sizeof cf); rec_name(co, 0x04, cl, sizeof cl); }
+    if (r >= 0x10000u && r < 0x04000000u && slot >= MEM32(r + 0x1Cu) && (slot - MEM32(r + 0x1Cu)) % 0x1F4u == 0)
+        index = (int)((slot - MEM32(r + 0x1Cu)) / 0x1F4u);
+    for (k = 0; index >= 0 && k < SD_COACHES_N; k++) {
+        uint32_t e = SD_COACHES + k * 0x2Cu;
+        uint16_t c0 = MEM16(e + 0x10u);
+        if (c0 < 'A' || c0 > 'Z') break;
+        if (MEM16(e + 0x08u) != (uint32_t)index || MEM16(e + 0x0Au) != MEM16(slot + 0x118u) || MEM32(slot + 0x128u)) continue;
+        wtoa(e + 0x10u, pack, sizeof pack);
+        break;
+    }
+    if (pack[0]) { const char *sp = strchr(pack, ' '); if (sp && _stricmp(sp + 1, cl)) { snprintf(cl, sizeof cl, "%s", sp + 1); cf[0] = 0; } }
+    if (cl[0]) snprintf(out, n, "%s%s%s", cf, cf[0] ? " " : "", cl);
+}
+
+static int film_build(void)
+{
+    uint32_t rec = me_rec(), my, opp = 0;
+    int idx = -1, mi, oi = -1, week = (int)MEM32(0x00E576B4u), w, home = 0, lw = -1, lslot = -1, lhome = 0, lopp = -1, k;
+    char on[48], b[160];
+    s_w.nfilm = 0; s_w.film_right = 0; s_w.film_src[0] = 0;
+    if (!rec) return 0;
+    my = my_team(rec, &idx);
+    mi = grid_index_of(my);
+    if (mi < 0 || week < 0 || week > 21) { fprintf(stderr, "[MCHOME] film: no schedule (team %d, week %d)\n", mi, week); return 0; }
+    for (w = week; w < 21 && oi < 0; w++) if (grid_find(w, mi, &home, &oi) < 0) oi = -1;
+    opp = grid_team(oi);
+    if (!opp) { fprintf(stderr, "[MCHOME] film: no next opponent from week %d\n", week); return 0; }
+    team_label(opp, on, sizeof on);
+    for (w = week - 1; w >= 0 && lw < 0; w--) {
+        int s = grid_find(w, oi, &lhome, &lopp);
+        if (s >= 0 && MEM8(GRID + ((uint32_t)w * 17u + (uint32_t)s) * 8u) == 3) { lw = w; lslot = s; }
+    }
+    {   /* Q1: their last game */
+        if (lw >= 0) {
+            int us = grid_score(lw, lslot, lhome), them = grid_score(lw, lslot, !lhome), best = 0, bq = 0;
+            char other[48], r1[32], r2[32], r3[32], r4[32];
+            team_label(grid_team(lopp), other, sizeof other);
+            snprintf(b, sizeof b, "Week %d: %s played %s. What was the final?", lw + 1, on, other);
+            snprintf(r1, sizeof r1, "%d-%d %s", us > them ? us : them, us > them ? them : us, us > them ? "win" : us < them ? "loss" : "tie");
+            snprintf(r2, sizeof r2, "%d-%d %s", (us > them ? us : them) + 7, us > them ? them : us, us > them ? "win" : "loss");
+            snprintf(r3, sizeof r3, "%d-%d %s", us > them ? us : them, (us > them ? them : us) + 3, us < them ? "win" : "loss");
+            snprintf(r4, sizeof r4, "%d-%d %s", (us > them ? us : them) + 3, (us > them ? them : us) + 10, us > them ? "loss" : "win");
+            film_add(b, r1, r2, r3, r4);
+            for (k = 0; k < 4; k++) {
+                uint32_t c = GRID_PTS + ((uint32_t)lw * 17u + (uint32_t)lslot) * 10u + (lhome ? 0u : 5u);
+                if (MEM8(c + (uint32_t)k) > best) { best = MEM8(c + (uint32_t)k); bq = k; }
+            }
+            if (best > 0) {
+                static const char *const qn[4] = { "1st quarter", "2nd quarter", "3rd quarter", "4th quarter" };
+                snprintf(b, sizeof b, "In that game, when did %s score the most (%d points)?", on, best);
+                film_add(b, qn[bq], qn[(bq + 1) % 4], qn[(bq + 2) % 4], qn[(bq + 3) % 4]);
+            }
+            snprintf(s_w.film_src, sizeof s_w.film_src, "%s: their week %d game, roster and season stats.", on, lw + 1);
+        } else snprintf(s_w.film_src, sizeof s_w.film_src, "No game film of %s yet: built from their roster.", on);
+    }
+    {   /* Q3..: their roster. The Mike (starting middle linebacker), the starting QB, the leading rusher */
+        uint32_t cnt = MEM8(opp + 0x11Cu), i, mike = 0, qb = 0, rb = 0, lb[3] = { 0, 0, 0 };
+        double best_ry = -1;
+        int nlb = 0;
+        char right[48], w1[48], w2[48], w3[48];
+        for (i = 0; i < cnt && i < 65; i++) {
+            uint32_t pl = res_ptr(opp + 4u * i);
+            int rank, st;
+            unsigned pos;
+            double ry = 0;
+            if (!pl) continue;
+            pos = MEM8(pl + 0x35u);
+            st = rec_starter_in(opp, pl, &rank);
+            if (pos == 11 && st && !mike) mike = pl;
+            if ((pos == 10 || pos == 11) && nlb < 3 && pl != mike) lb[nlb++] = pl;
+            if (pos == 0 && st && !qb) qb = pl;
+            if ((pos == 7 || pos == 8) && nfl2k5_guest_player_stat_scope(pl, S_RYD, 11, &ry) && ry > best_ry) { best_ry = ry; rb = pl; }
+        }
+        if (!mike && nlb) { mike = lb[0]; lb[0] = lb[nlb > 1 ? 1 : 0]; }
+        if (mike && nlb >= 2) {
+            player_name(mike, right, sizeof right); player_name(lb[0], w1, sizeof w1); player_name(lb[1], w2, sizeof w2);
+            if (qb) player_name(qb, w3, sizeof w3); else snprintf(w3, sizeof w3, "Nobody: they play a 4-4");
+            snprintf(b, sizeof b, "Who lines up at Mike linebacker for %s?", on);
+            film_add(b, right, w1, w2, w3);
+        }
+        {   /* the depth chart: their starting QB and their first receiver, against others of theirs */
+            uint32_t qbs[4] = { 0, 0, 0, 0 }, wrs[4] = { 0, 0, 0, 0 }, i2;
+            int nq = 0, nw = 0;
+            for (i2 = 0; i2 < cnt && i2 < 65; i2++) {
+                uint32_t pl = res_ptr(opp + 4u * i2);
+                if (!pl) continue;
+                if (MEM8(pl + 0x35u) == 0 && nq < 4) qbs[nq++] = pl;            /* in depth order */
+                if (MEM8(pl + 0x35u) == 3 && nw < 4) wrs[nw++] = pl;
+            }
+            if (nq >= 2 && nw >= 2) {
+                char r[48], a1[48], a2[48], a3[48];
+                player_name(qbs[0], r, sizeof r); player_name(qbs[1], a1, sizeof a1);
+                player_name(wrs[0], a2, sizeof a2); player_name(nq > 2 ? qbs[2] : wrs[1], a3, sizeof a3);
+                snprintf(b, sizeof b, "Who starts at quarterback for %s?", on);
+                film_add(b, r, a1, a2, a3);
+            }
+            if (nw >= 3) {
+                char r[48], a1[48], a2[48], a3[48];
+                player_name(wrs[0], r, sizeof r); player_name(wrs[1], a1, sizeof a1); player_name(wrs[2], a2, sizeof a2);
+                player_name(nw > 3 ? wrs[3] : (rb ? rb : qbs[0]), a3, sizeof a3);
+                snprintf(b, sizeof b, "Their number one receiver on the depth chart?");
+                film_add(b, r, a1, a2, a3);
+            }
+        }
+        {   /* their head coach (the team's coach record) */
+            char r[64];
+            coach_of(opp, r, sizeof r);
+            if (r[0]) {
+                static const char *const decoy[] = { "Dale Prescott", "Ron Whitaker", "Gil Navarro", "Hank Odom", "Lou Brannigan" };
+                int k0 = (int)(GetTickCount() / 97u) % 5;
+                snprintf(b, sizeof b, "Who coaches %s?", on);
+                film_add(b, r, decoy[k0], decoy[(k0 + 1) % 5], decoy[(k0 + 2) % 5]);
+            }
+        }
+        if (qb) {
+            double att = 0, cmp = 0, yd = 0;
+            nfl2k5_guest_player_stat_scope(qb, S_ATT, 11, &att);
+            nfl2k5_guest_player_stat_scope(qb, S_CMP, 11, &cmp);
+            nfl2k5_guest_player_stat_scope(qb, S_PYD, 11, &yd);
+            player_name(qb, right, sizeof right);
+            if (att >= 1) {
+                int pct = (int)(100.0 * cmp / att + 0.5);
+                snprintf(b, sizeof b, "%s's starter %s: what is his completion rate this season?", on, right);
+                snprintf(right, sizeof right, "%d%%", pct);
+                snprintf(w1, sizeof w1, "%d%%", pct + 9); snprintf(w2, sizeof w2, "%d%%", pct - 8 > 30 ? pct - 8 : pct + 15);
+                snprintf(w3, sizeof w3, "%d%%", pct + 4);
+                film_add(b, right, w1, w2, w3);
+            }
+        }
+        if (rb && best_ry > 0) {
+            char nm[48];
+            player_name(rb, nm, sizeof nm);
+            snprintf(b, sizeof b, "Who leads %s in rushing this season (%.0f yards)?", on, best_ry);
+            snprintf(w1, sizeof w1, "%s", "");
+            {
+                uint32_t i2;
+                int n = 0;
+                char alt[3][48] = { "", "", "" };
+                for (i2 = 0; i2 < cnt && i2 < 65 && n < 3; i2++) {
+                    uint32_t pl = res_ptr(opp + 4u * i2);
+                    unsigned pos;
+                    if (!pl || pl == rb) continue;
+                    pos = MEM8(pl + 0x35u);
+                    if (pos == 7 || pos == 8 || pos == 3 || pos == 0) player_name(pl, alt[n++], sizeof alt[0]);
+                }
+                film_add(b, nm, alt[0], alt[1], alt[2]);
+            }
+        }
+    }
+    fprintf(stderr, "[MCHOME] film room: next opponent %s (team %d), last game week %d, %d questions\n", on, oi, lw + 1, s_w.nfilm);
+    return s_w.nfilm;
+}
+
+/* ---- panels: input ---------------------------------------------------------------------------- */
+static int upg_list(int out[8])
+{
+    int g = my_group(), n = 0, k;
+    for (k = 0; k < 8 && k_upg[g][k] >= 0; k++) out[n++] = k_upg[g][k];
+    return n;
+}
+
+static void panel_open(int p)
+{
+    s_w.panel = p; s_w.pick = 0; s_w.top = 0; s_w.phase = 0; s_w.t = 0.0f; s_w.msg[0] = 0; s_w.done = 0;
+    if (p == P_INTERVIEW || p == P_PRESSER) { s_w.qi = 0; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
+    if (p == P_INTERVIEW) { memset(s_w.sum, 0, sizeof s_w.sum); interview_build(); }
+    if (p == P_PRESSER) presser_build();
+    if (p == P_FILM) { s_w.qi = 0; s_w.chosen = -1; if (!film_build()) snprintf(s_w.msg, sizeof s_w.msg, "No film yet: the schedule is not set."); }
+    if (p != P_NONE) MH_LOG("panel %d\n", p);
+}
+
+/* true: the panel took the frame */
+static int panel_frame(uint32_t fsm)
+{
+    uint32_t edge;
+    int n, i;
+    if (!s_w.panel) return 0;
+    s_w.t += frame_dt(fsm);
+    s_h.anim += frame_dt(fsm);
+    edge = pad_edges();
+    switch (s_w.panel) {
+    case P_STATUS:
+        if (edge & (BTN_A | BTN_B)) { sound(SND_SELECT); s_w.panel = P_NONE; }
+        break;
+    case P_DRILLS: {
+        int list[8];
+        n = drills_for(my_group(), list, 8);
+        if (n && (edge & BTN_DOWN)) { s_w.pick = (s_w.pick + 1) % n; sound(SND_CURSOR); }
+        if (n && (edge & BTN_UP)) { s_w.pick = (s_w.pick + n - 1) % n; sound(SND_CURSOR); }
+        if (edge & BTN_B) { sound(SND_SELECT); s_w.panel = P_NONE; }
+        if (n && (edge & BTN_A)) {
+            sound(SND_SELECT);
+            if (s_c.dday >= DAYS) { snprintf(s_w.msg, sizeof s_w.msg, "Practice week is over. Play the game first."); break; }
+            drill_start(fsm, list[s_w.pick]);
+        }
+        break; }
+    case P_RESULT:
+        if (edge & (BTN_A | BTN_B)) { sound(SND_SELECT); s_w.panel = P_NONE; s_w.armed = 0; }
+        break;
+    case P_UPGRADE: {
+        int list[8];
+        uint32_t rec = me_rec();
+        n = upg_list(list);
+        if (n && (edge & BTN_DOWN)) { s_w.pick = (s_w.pick + 1) % n; sound(SND_CURSOR); s_w.msg[0] = 0; }
+        if (n && (edge & BTN_UP)) { s_w.pick = (s_w.pick + n - 1) % n; sound(SND_CURSOR); s_w.msg[0] = 0; }
+        if (edge & BTN_B) { sound(SND_SELECT); s_w.panel = P_NONE; }
+        if (n && rec && (edge & BTN_A)) {
+            int a = list[s_w.pick], r = MEM8(rec + 0x36u + (uint32_t)a), c = upg_cost(r);
+            if (r >= 99) { snprintf(s_w.msg, sizeof s_w.msg, "%s is maxed out.", k_rating[a]); sound(SND_CURSOR); }
+            else if (s_c.sp < c) { snprintf(s_w.msg, sizeof s_w.msg, "Need %d points for +1 %s (you have %d).", c, k_rating[a], s_c.sp); sound(SND_CURSOR); }
+            else {
+                MEM8(rec + 0x36u + (uint32_t)a) = (uint8_t)(r + 1);
+                s_c.sp -= c; s_c.upg[a]++;
+                career_save();
+                snprintf(s_w.msg, sizeof s_w.msg, "%s %d -> %d  (-%d points)", k_rating[a], r, r + 1, c);
+                fprintf(stderr, "[MCHOME] upgrade %s %d -> %d for %d points (left %d), record %08X +%02X\n", k_rating[a], r, r + 1, c, s_c.sp, rec,
+                        0x36 + a);
+                sound(SND_SELECT);
+            }
+        }
+        break; }
+    case P_FILM:
+    case P_INTERVIEW:
+    case P_PRESSER: {
+        const QA *a = s_w.panel == P_FILM ? &s_w.film[s_w.qi] : &s_w.qa[s_w.qi];
+        int total = s_w.panel == P_FILM ? s_w.nfilm : s_w.nqa;
+        if (s_w.done || !total) {
+            if (edge & (BTN_A | BTN_B)) {
+                int was = s_w.panel;
+                sound(SND_SELECT);
+                s_w.panel = P_NONE;
+                if (was == P_INTERVIEW && s_w.pg.valid) panel_open(P_PRESSER);     /* the presser follows */
+                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); }
+            }
+            break;
+        }
+        if (s_w.phase == 0) {                                /* the question types in */
+            if (s_w.t > 0.8f || (edge & BTN_A)) {
+                s_w.phase = 1; s_w.t = 0.0f; s_w.pick = 0;
+                call_line(s_w.panel == P_FILM ? 4 : 2 + (s_w.panel == P_PRESSER), "question", a->q);
+                edge &= ~BTN_A;
+            }
+            break;
+        }
+        if (s_w.phase == 1) {
+            if (edge & BTN_DOWN) { s_w.pick = (s_w.pick + 1) % a->na; sound(SND_CURSOR); }
+            if (edge & BTN_UP) { s_w.pick = (s_w.pick + a->na - 1) % a->na; sound(SND_CURSOR); }
+            if (edge & BTN_A) {
+                sound(SND_SELECT);
+                s_w.chosen = s_w.pick;
+                if (s_w.panel == P_FILM) {
+                    if (a->bonus[s_w.pick]) s_w.film_right++;
+                    fprintf(stderr, "[MCHOME] film question %d: \"%s\" -> %s\n", s_w.qi + 1, a->a[s_w.pick], a->bonus[s_w.pick] ? "right" : "wrong");
+                } else postgame_answer(s_w.pick);
+                s_w.phase = 2; s_w.t = 0.0f;
+            }
+            break;
+        }
+        if (edge & BTN_A) {                                  /* next question, or the end */
+            sound(SND_SELECT);
+            if (s_w.qi + 1 < total) { s_w.qi++; s_w.phase = 0; s_w.t = 0.0f; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
+            else {
+                s_w.done = 1;
+                if (s_w.panel == P_FILM) {
+                    int pts = s_w.film_right >= total ? 2 : s_w.film_right * 2 >= total ? 1 : 0;
+                    s_c.film_week = (int)MEM32(0x00E576B4u) + 1;
+                    s_c.sp += pts; s_c.sp_total += pts;
+                    if (pts) meter_add(M_COACH, s_w.film_right >= total ? 3 : 1);
+                    career_save();
+                    snprintf(s_w.msg, sizeof s_w.msg, "%d of %d right: +%d point%s%s", s_w.film_right, total, pts, pts == 1 ? "" : "s",
+                             pts ? ", and the coaches noticed" : "");
+                    fprintf(stderr, "[MCHOME] film room: %d/%d right, +%d points, coach trust %d\n", s_w.film_right, total, pts, s_c.meter[M_COACH]);
+                }
+            }
+        }
+        break; }
+    }
+    (void)i;
+    return 1;
+}
+
+/* ---- the stages: a press room and a sideline, drawn by the host renderer -------------------
+ * Built from boxes and one generated texture (a step-and-repeat of a generic shield and a
+ * football, no real league or sponsor marks), in the host scene's metres. The 2D panels go on
+ * top. Without the host renderer (Linux/Android today) the panels draw their own flat stage. */
+enum { STG_NONE, STG_SIDELINE, STG_PRESS };
+static XboxHostScene s_stage;
+static int s_stage_kind, s_backdrop_mesh = -2;
+
+static void stage_box(float x0, float y0, float z0, float x1, float y1, float z1, uint32_t rgb, uint32_t mat)
+{
+    XboxHostBox *b;
+    if (s_stage.nbox >= XBOX_HOSTSCENE_BOXES) return;
+    b = &s_stage.box[s_stage.nbox++];
+    b->lo[0] = x0; b->lo[1] = y0; b->lo[2] = z0; b->hi[0] = x1; b->hi[1] = y1; b->hi[2] = z1; b->rgb = rgb; b->mat = mat;
+}
+
+/* the backdrop's texture: 1024 x 512, 8 x 8 tiles; shields and footballs on navy */
+static int backdrop_mesh(void)
+{
+    static uint32_t px[1024 * 512];
+    int x, y;
+    float v[6 * 8];
+    if (s_backdrop_mesh != -2) return s_backdrop_mesh;
+    for (y = 0; y < 512; y++)
+        for (x = 0; x < 1024; x++) {
+            int tx = x % 128, ty = y % 64, row = y / 64, alt = ((x / 128) + row) & 1;
+            float u = (tx - 64.0f) / 64.0f, w = (ty - 32.0f) / 32.0f;       /* -1..1 in the tile */
+            uint32_t c = 0xFF3A1A0Cu;                                        /* ABGR: navy 0C1A3A */
+            if (!alt) {
+                /* a shield: flat top, curved point at the bottom; red top band, white edge */
+                float sw = 0.42f * (w < 0.2f ? 1.0f : sqrtf(fmaxf(0.0f, 1.0f - (w - 0.2f) / 0.75f)));
+                float au = fabsf(u);
+                if (w > -0.75f && w < 0.95f && au < sw) {
+                    c = w < -0.15f ? 0xFF2C20C8u : 0xFF5A3A16u;                 /* red C8202C, blue 163A5A */
+                    if (au > sw - 0.07f || w < -0.68f) c = 0xFFF0F0F0u;
+                    if (w > 0.05f && w < 0.6f && au < 0.05f + 0.25f * (w - 0.05f) && au > 0.25f * (w - 0.05f) - 0.05f) c = 0xFFF0F0F0u;
+                }
+            } else {
+                /* a football: a pointed ellipse with white laces */
+                float e = (u * u) / (0.5f * 0.5f) + (w * w) / (0.36f * 0.36f) * (1.0f + 0.6f * fabsf(u));
+                if (e < 1.0f) {
+                    c = 0xFF1A3A7Au;                                         /* brown 7A3A1A */
+                    if (fabsf(w) < 0.06f && fabsf(u) < 0.22f) c = 0xFFF0F0F0u;
+                    if (fabsf(u) < 0.2f && fmodf(fabsf(u) + 0.03f, 0.1f) < 0.04f && fabsf(w) < 0.16f) c = 0xFFF0F0F0u;
+                    if (fabsf(u) > 0.36f && fabsf(u) < 0.4f) c = 0xFFF0F0F0u;
+                }
+            }
+            px[y * 1024 + x] = c;
+        }
+    {   /* one quad, 5.6 x 2.8 m, at z = 0.06, facing +z: two triangles (position, normal, uv) */
+        static const float q[6][4] = { { 0, 0, 0, 1 }, { 1, 0, 1, 1 }, { 1, 1, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1, 0 }, { 0, 1, 0, 0 } };
+        int i;
+        for (i = 0; i < 6; i++) {
+            float *o = v + i * 8;
+            o[0] = 0.2f + 5.6f * q[i][0]; o[1] = 0.0f + 2.8f * q[i][1]; o[2] = 0.06f;
+            o[3] = 0; o[4] = 0; o[5] = 1; o[6] = q[i][2]; o[7] = q[i][3];
+        }
+    }
+    s_backdrop_mesh = xbox_HostMeshAdd(v, 6, px, 1024, 512, HS_MAT_FABRIC);
+    fprintf(stderr, "[MCHOME] press room backdrop: mesh %d\n", s_backdrop_mesh);
+    return s_backdrop_mesh;
+}
+
+static void stage_build(int kind)
+{
+    int i;
+    if (s_stage_kind == kind) return;
+    memset(&s_stage, 0, sizeof s_stage);
+    s_stage.highlight = -1;
+    s_stage_kind = kind;
+    if (kind == STG_PRESS) {
+        /* the room: 6 x 6 m, the backdrop on the back wall (z = 0), the table, the microphones */
+        s_stage.sky[0] = 0.55f; s_stage.sky[1] = 0.58f; s_stage.sky[2] = 0.66f;
+        s_stage.ground[0] = 0.18f; s_stage.ground[1] = 0.16f; s_stage.ground[2] = 0.15f;
+        stage_box(0, -0.1f, 0, 6, 0, 6, 0x2A2C34, HS_MAT_FABRIC);           /* carpet */
+        stage_box(0, 0, -0.1f, 6, 3.2f, 0, 0x1A2238, HS_MAT_MATTE);          /* back wall */
+        stage_box(-0.1f, 0, 0, 0, 3.2f, 6, 0x22252E, HS_MAT_MATTE);
+        stage_box(6, 0, 0, 6.1f, 3.2f, 6, 0x22252E, HS_MAT_MATTE);
+        stage_box(0, 3.2f, 0, 6, 3.3f, 6, 0x1C1C20, HS_MAT_MATTE);           /* ceiling */
+        stage_box(0.6f, 0, 0.7f, 5.4f, 0.22f, 2.3f, 0x30323A, HS_MAT_FABRIC); /* the riser */
+        stage_box(1.2f, 0.95f, 1.15f, 4.8f, 1.0f, 1.95f, 0x2A1E18, HS_MAT_WOOD);  /* the table top */
+        stage_box(1.2f, 0.22f, 1.85f, 4.8f, 0.95f, 1.95f, 0x101C3A, HS_MAT_FABRIC); /* its skirt */
+        stage_box(1.2f, 0.62f, 1.952f, 4.8f, 0.7f, 1.96f, 0xC8202C, HS_MAT_MATTE);  /* a red band */
+        stage_box(2.55f, 1.0f, 1.82f, 3.45f, 1.16f, 1.86f, 0xF0F0F0, HS_MAT_MATTE); /* the name card */
+        for (i = 0; i < 5; i++) {                                              /* microphones and their flags */
+            float x = 2.45f + 0.27f * (float)i, z = 1.55f - 0.04f * (float)(i & 1);
+            static const uint32_t flag[5] = { 0xC8202C, 0x2050C0, 0xE0E0E0, 0x20A040, 0xD08020 };
+            stage_box(x - 0.012f, 1.0f, z - 0.012f, x + 0.012f, 1.34f, z + 0.012f, 0x101010, HS_MAT_MATTE);
+            stage_box(x - 0.035f, 1.34f, z - 0.035f, x + 0.035f, 1.42f, z + 0.035f, 0x181818, HS_MAT_FABRIC);
+            stage_box(x - 0.05f, 1.22f, z - 0.05f, x + 0.05f, 1.29f, z + 0.05f, flag[i], HS_MAT_MATTE);
+        }
+        stage_box(2.6f, 0.22f, 0.75f, 3.4f, 1.25f, 1.05f, 0x18181C, HS_MAT_FABRIC);   /* the chair's back */
+        for (i = 0; i < 4; i++) stage_box(0.9f + 1.2f * (float)i, 3.0f, 3.0f, 1.3f + 1.2f * (float)i, 3.08f, 3.4f, 0xFFFFFF, HS_MAT_EMISSIVE);
+        { XboxHostLight l = { { 3.0f, 2.8f, 4.0f }, { 1.5f, 1.45f, 1.4f }, 7.0f }; s_stage.light[0] = l; }
+        { XboxHostLight l = { { 1.0f, 2.6f, 2.5f }, { 0.7f, 0.75f, 0.9f }, 5.0f }; s_stage.light[1] = l; }
+        { XboxHostLight l = { { 5.0f, 2.6f, 2.5f }, { 0.7f, 0.75f, 0.9f }, 5.0f }; s_stage.light[2] = l; }
+        s_stage.nlight = 3;
+        s_stage.room[0] = 0; s_stage.room[1] = 0; s_stage.room[2] = 6; s_stage.room[3] = 6; s_stage.ceiling = 3.2f;
+        if (backdrop_mesh() >= 0) {
+            XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
+            memset(in, 0, sizeof *in);
+            in->mesh = s_backdrop_mesh; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
+        }
+        s_stage.eye[0] = 3.0f; s_stage.eye[1] = 1.45f; s_stage.eye[2] = 5.6f;
+        s_stage.at[0] = 3.0f; s_stage.at[1] = 1.25f; s_stage.at[2] = 1.0f;
+        s_stage.fov_y = 38.0f;
+    } else if (kind == STG_SIDELINE) {
+        /* the sideline after the game: turf with yard lines, the wall, the stands, the lights */
+        s_stage.sky[0] = 0.25f; s_stage.sky[1] = 0.3f; s_stage.sky[2] = 0.42f;
+        s_stage.ground[0] = 0.1f; s_stage.ground[1] = 0.16f; s_stage.ground[2] = 0.08f;
+        stage_box(-30, -0.1f, -40, 30, 0, 12, 0x2E6A2A, HS_MAT_FABRIC);
+        for (i = -5; i <= 5; i++) stage_box(-30, 0.0f, -4.57f * (float)i - 0.06f - 12.0f, 30, 0.004f, -4.57f * (float)i + 0.06f - 12.0f, 0xE8E8E8, HS_MAT_MATTE);
+        stage_box(-30, 0.004f, 4.0f, 30, 0.006f, 4.1f, 0xE8E8E8, HS_MAT_MATTE);       /* the sideline */
+        stage_box(-30, 0, 9.0f, 30, 1.2f, 9.4f, 0x101C3A, HS_MAT_FABRIC);              /* the wall's padding */
+        stage_box(-30, 1.15f, 9.0f, 30, 1.25f, 9.42f, 0xC8202C, HS_MAT_MATTE);
+        for (i = 0; i < 12; i++)
+            stage_box(-30, 1.2f + 0.9f * (float)i, 9.4f + 1.1f * (float)i, 30, 1.5f + 0.9f * (float)i, 10.6f + 1.1f * (float)i,
+                      (i & 1) ? 0x2A2A34 : 0x34343F, HS_MAT_FABRIC);
+        for (i = 0; i < 4; i++) stage_box(-24.0f + 16.0f * (float)i, 22.0f, 24.0f, -20.0f + 16.0f * (float)i, 24.0f, 24.5f, 0xFFFFFF, HS_MAT_EMISSIVE);
+        stage_box(1.2f, 0, 6.2f, 1.9f, 0.9f, 6.9f, 0x3A3A44, HS_MAT_MATTE);            /* the bench's end */
+        { XboxHostLight l = { { 0.0f, 12.0f, -6.0f }, { 1.4f, 1.4f, 1.35f }, 40.0f }; s_stage.light[0] = l; }
+        { XboxHostLight l = { { -8.0f, 10.0f, 4.0f }, { 0.8f, 0.85f, 1.0f }, 30.0f }; s_stage.light[1] = l; }
+        s_stage.nlight = 2;
+        s_stage.room[0] = -30; s_stage.room[1] = -40; s_stage.room[2] = 30; s_stage.room[3] = 40; s_stage.ceiling = 40.0f;
+        s_stage.eye[0] = -1.4f; s_stage.eye[1] = 1.6f; s_stage.eye[2] = 2.2f;
+        s_stage.at[0] = 0.6f; s_stage.at[1] = 1.9f; s_stage.at[2] = 8.0f;
+        s_stage.fov_y = 55.0f;
+    }
+    fprintf(stderr, "[MCHOME] stage %s: %d boxes, %d meshes\n", kind == STG_PRESS ? "press room" : "sideline", s_stage.nbox, s_stage.nmesh);
+}
+
+/* the scene to draw instead of the home, or NULL */
+static const XboxHostScene *week_stage(void)
+{
+    if (!s_h.host) return NULL;
+    if (s_w.panel == P_PRESSER) stage_build(STG_PRESS);
+    else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
+    else return NULL;
+    s_stage.time = s_h.anim;
+    return &s_stage;
+}
+
+/* a stage point on the UI's 640 x 480 (as project_host, with the stage's camera) */
+static int stage_project(const float p[3], float *sx, float *sy)
+{
+    float f[3], r[3], u[3], d[3], len, z, tn, ar = s_h.host_ar;
+    int i;
+    for (i = 0; i < 3; i++) { f[i] = s_stage.at[i] - s_stage.eye[i]; d[i] = p[i] - s_stage.eye[i]; }
+    len = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]); if (len <= 0.0f) return 0;
+    for (i = 0; i < 3; i++) f[i] /= len;
+    r[0] = f[2]; r[1] = 0.0f; r[2] = -f[0];
+    len = sqrtf(r[0] * r[0] + r[2] * r[2]); if (len <= 0.0f) return 0;
+    r[0] /= len; r[2] /= len;
+    u[0] = f[1] * r[2] - f[2] * r[1]; u[1] = f[2] * r[0] - f[0] * r[2]; u[2] = f[0] * r[1] - f[1] * r[0];
+    z = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+    if (z < 0.1f) return 0;
+    tn = 1.0f / tanf(s_stage.fov_y * 0.5f * 3.14159265f / 180.0f);
+    *sx = (((d[0] * r[0] + d[1] * r[1] + d[2] * r[2]) / z) * tn / ar * 0.5f + 0.5f) * 720.0f - 40.0f;
+    *sy = (0.5f - ((d[0] * u[0] + d[1] * u[1] + d[2] * u[2]) / z) * tn * 0.5f) * 480.0f;
+    return 1;
+}
+
+/* ---- panels: drawing (rects inside the UI camera, text after) ------------------------------- */
+static void panel_rects(void)
+{
+    int m;
+    if (!s_w.panel) return;
+    if (s_w.panel == P_PRESSER && s_h.host) {
+        /* the host-drawn press room is under this: the player's portrait in the chair, the card */
+        static const float seat[3] = { 3.0f, 1.62f, 1.0f };
+        float sx, sy;
+        uint32_t tex = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
+        if (stage_project(seat, &sx, &sy)) {
+            rect(sx - 66.0f, sy - 70.0f, 132.0f, 124.0f, 0xFF26254Au);
+            if (tex) rect_tex(sx - 60.0f, sy - 64.0f, 120.0f, 112.0f, tex, 0xFFFFFFFFu);
+        }
+        rect(20.0f, 320.0f, 600.0f, 150.0f, 0xD0000000u);
+        rect(30.0f, 330.0f, 120.0f, 120.0f, 0xFF26254Au);
+        if (tex) rect_tex(36.0f, 336.0f, 108.0f, 108.0f, tex, 0xFFC8D0FFu);
+    } else if (s_w.panel == P_PRESSER) {
+        /* the press room: a step-and-repeat backdrop, the table, the microphones */
+        int r, c;
+        rect(0.0f, 0.0f, 640.0f, 480.0f, 0xFF0C1630u);
+        for (r = 0; r < 6; r++)
+            for (c = 0; c < 6; c++) {
+                float x = 12.0f + 108.0f * (float)c + ((r & 1) ? 54.0f : 0.0f), y = 18.0f + 48.0f * (float)r;
+                rect(x, y, 84.0f, 28.0f, 0xFF15254Au);
+                rect(x + 4.0f, y + 4.0f, 10.0f, 20.0f, 0xFFB8202Cu);
+            }
+        rect(0.0f, 300.0f, 640.0f, 180.0f, 0xFF0A0A10u);
+        rect(130.0f, 244.0f, 380.0f, 70.0f, 0xFF1C1C22u);            /* the table */
+        rect(130.0f, 244.0f, 380.0f, 6.0f, 0xFF3A3A46u);
+        rect(240.0f, 262.0f, 160.0f, 26.0f, 0xFFE8E8E8u);            /* the name card */
+        for (c = 0; c < 4; c++) {
+            float x = 262.0f + 34.0f * (float)c;
+            rect(x, 214.0f, 4.0f, 32.0f, 0xFF101010u);
+            rect(x - 5.0f, 204.0f, 14.0f, 14.0f, 0xFF202020u);
+            rect(x - 6.0f, 218.0f, 16.0f, 8.0f, c & 1 ? 0xFF2050C0u : 0xFFC03030u);
+        }
+        rect(250.0f, 96.0f, 140.0f, 116.0f, 0xFF26254Au);            /* the player's frame */
+        if (s_h.w_nophoto) {
+            uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
+            if (t) rect_tex(262.0f, 104.0f, 116.0f, 104.0f, t, 0xFFFFFFFFu);
+        }
+        rect(20.0f, 320.0f, 600.0f, 150.0f, 0xD0000000u);
+        rect(30.0f, 330.0f, 120.0f, 120.0f, 0xFF26254Au);            /* the reporter */
+        {
+            uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
+            if (t) rect_tex(36.0f, 336.0f, 108.0f, 108.0f, t, 0xFFC8D0FFu);
+        }
+    } else if (s_w.panel == P_INTERVIEW) {
+        if (!s_h.host) rect(0.0f, 0.0f, 640.0f, 480.0f, 0x90000000u);
+        rect(20.0f, 300.0f, 600.0f, 170.0f, 0xE0101018u);
+        rect(20.0f, 300.0f, 600.0f, 4.0f, 0xFFC03030u);
+        rect(30.0f, 312.0f, 110.0f, 110.0f, 0xFF26254Au);
+        { uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto); if (t) rect_tex(36.0f, 318.0f, 98.0f, 98.0f, t, 0xFFFFE0D0u); }
+        rect(20.0f, 30.0f, 280.0f, 150.0f, 0xC0000000u);
+    } else rect(40.0f, 40.0f, 560.0f, 360.0f, 0xD0101014u);
+    if (s_w.panel == P_STATUS)
+        for (m = 0; m < METERS; m++) meter_bar(372.0f, 100.0f + 34.0f * (float)m, m);
+    if ((s_w.panel == P_INTERVIEW || s_w.panel == P_PRESSER) && s_w.phase == 1) {
+        float y0 = s_w.panel == P_PRESSER ? 372.0f : 352.0f;
+        rect(170.0f, y0 - 21.0f + 22.0f * (float)s_w.pick, 440.0f, 20.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
+    }
+    if (s_w.panel == P_FILM && s_w.phase == 1)
+        rect(70.0f, 176.0f + 30.0f * (float)s_w.pick, 500.0f, 24.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
+    /* the arrows after an answer: on the interview's top-left card, or in the presser's corner */
+    if ((s_w.panel == P_INTERVIEW || s_w.panel == P_PRESSER) && (s_w.phase == 2 || s_w.done)) {
+        float x = s_w.panel == P_PRESSER ? 470.0f : 260.0f, y = s_w.panel == P_PRESSER ? 120.0f : 66.0f;
+        if (s_w.panel == P_PRESSER) rect(400.0f, 96.0f, 230.0f, 140.0f, 0xC0000000u);
+        for (m = 0; m < METERS; m++) {
+            int d = s_w.done ? s_w.sum[m] : s_w.delta[m];
+            if (d) arrow(x, y + 28.0f * (float)m, d > 0, d > 0 ? 0xFF2FD27Eu : 0xFFFF4848u);
+        }
+    }
+}
+
+static void panel_text(void)
+{
+    char b[STR_CHARS], m[32];
+    int i, n;
+    s_w.wn = 0;
+    if (!s_w.panel) return;
+    switch (s_w.panel) {
+    case P_STATUS: {
+        int g = my_group();
+        tx("CAREER STATUS", 320.0f, 60.0f, 0xFFFFD040u);
+        for (i = 0; i < METERS; i++) {
+            snprintf(b, sizeof b, "%s  %d  %s", k_meter_name[i], s_c.meter[i], meter_word(s_c.meter[i]));
+            tx(b, 196.0f, 106.0f + 34.0f * (float)i, 0xFFFFFFFFu);
+        }
+        snprintf(b, sizeof b, "Attribute points: %d   (earned %d in all)", s_c.sp, s_c.sp_total);
+        tx(b, 320.0f, 254.0f, 0xFFFFFFFFu);
+        snprintf(b, sizeof b, "This week: %d of %d drill points   Next: %s", s_c.wk_earned, WEEK_CAP, k_day[s_c.dday > DAYS ? DAYS : s_c.dday]);
+        tx(b, 320.0f, 278.0f, 0xFFC0C0C0u);
+        tx("Coach Trust: more points from drills", 320.0f, 306.0f, 0xFF909090u);
+        tx("Chemistry 70+: a captain's point every week", 320.0f, 326.0f, 0xFF909090u);
+        tx("Fan Support over 60: weekly endorsement money", 320.0f, 346.0f, 0xFF909090u);
+        snprintf(b, sizeof b, "%s", k_group_name[g]);
+        (void)b;
+        tx("|CROSS| Back", 320.0f, 380.0f, 0xFFC0C0C0u);
+        break; }
+    case P_DRILLS: {
+        int list[8], g = my_group();
+        n = drills_for(g, list, 8);
+        snprintf(b, sizeof b, "POSITION TRAINING   %s", k_group_name[g]);
+        tx(b, 320.0f, 56.0f, 0xFFFFD040u);
+        snprintf(b, sizeof b, "%s practice   Points %d   Week %d / %d", k_day[s_c.dday > DAYS ? DAYS : s_c.dday], s_c.sp, s_c.wk_earned, WEEK_CAP);
+        tx(b, 320.0f, 80.0f, 0xFFC0C0C0u);
+        for (i = 0; i < n; i++) {
+            const Drill *d = &k_drills[list[i]];
+            char st[40];
+            uint32_t col = i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u;
+            snprintf(b, sizeof b, "%s   -   %s", d->name, drill_status(list[i], st, sizeof st));
+            tx(b, 320.0f, 116.0f + 44.0f * (float)i, col);
+            tx(d->what, 320.0f, 136.0f + 44.0f * (float)i, i == s_w.pick ? 0xFFB0C8FFu : 0xFF707070u);
+        }
+        if (n) {
+            const Drill *d = &k_drills[list[s_w.pick]];
+            snprintf(b, sizeof b, "%d snaps an attempt   Gold %.0f  Silver %.0f  Bronze %.0f", DRILL_SNAPS, d->gold, d->silver, d->bronze);
+            tx(b, 320.0f, 266.0f, 0xFFC0C0C0u);
+        }
+        tx("A drill pays 3 times full a week, then less, then 0.", 320.0f, 294.0f, 0xFF909090u);
+        tx("Each visit is one practice day (Mon-Fri).", 320.0f, 314.0f, 0xFF909090u);
+        tx("Pick your side, play, then quit practice to collect.", 320.0f, 334.0f, 0xFF909090u);
+        if (s_w.msg[0]) tx(s_w.msg, 320.0f, 356.0f, 0xFFFF8080u);
+        tx("|CROSS| Start drill   |CIRCLE| Back", 320.0f, 380.0f, 0xFFC0C0C0u);
+        break; }
+    case P_RESULT: {
+        tx("PRACTICE REPORT", 320.0f, 60.0f, 0xFFFFD040u);
+        snprintf(b, sizeof b, "%s: %d snaps, %d attempts", s_w.armed ? k_drills[s_w.armed - 1].name : "Drill", s_w.snaps, s_w.attempts);
+        tx(b, 320.0f, 96.0f, 0xFFFFFFFFu);
+        for (i = 0; i < s_w.nlog; i++) tx(s_w.log[i], 320.0f, 130.0f + 26.0f * (float)i, 0xFFC0C0C0u);
+        if (!s_w.attempts) tx(s_w.snaps ? "Finish five snaps for an attempt to count." : "No snaps run: nothing scored.", 320.0f, 140.0f, 0xFF909090u);
+        snprintf(b, sizeof b, "Earned %d points   You have %d   Week %d / %d", s_w.earned, s_c.sp, s_c.wk_earned, WEEK_CAP);
+        tx(b, 320.0f, 310.0f, 0xFF80FF80u);
+        tx("Spend them: Upgrade Attributes (Mirror or Facility)", 320.0f, 340.0f, 0xFF909090u);
+        tx("|CROSS| Continue", 320.0f, 380.0f, 0xFFC0C0C0u);
+        break; }
+    case P_UPGRADE: {
+        int list[8];
+        uint32_t rec = me_rec();
+        n = upg_list(list);
+        snprintf(b, sizeof b, "UPGRADE ATTRIBUTES   %s   Points %d", k_group_name[my_group()], s_c.sp);
+        tx(b, 320.0f, 60.0f, 0xFFFFD040u);
+        for (i = 0; i < n && rec; i++) {
+            int a = list[i], r = MEM8(rec + 0x36u + (uint32_t)a);
+            snprintf(b, sizeof b, "%s   %d   %s", k_rating[a], r, r >= 99 ? "MAX" : "");
+            if (r < 99) snprintf(b + strlen(b), sizeof b - strlen(b), "+1 for %d pt%s", upg_cost(r), upg_cost(r) == 1 ? "" : "s");
+            tx(b, 320.0f, 100.0f + 30.0f * (float)i, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
+        }
+        if (s_w.msg[0]) tx(s_w.msg, 320.0f, 336.0f, 0xFF80FF80u);
+        tx("|CROSS| Buy +1   |CIRCLE| Back", 320.0f, 380.0f, 0xFFC0C0C0u);
+        break; }
+    case P_FILM: {
+        tx("FILM ROOM", 320.0f, 56.0f, 0xFFFFD040u);
+        if (s_w.film_src[0]) tx_wrap(s_w.film_src, 52, 320.0f, 80.0f, 20.0f, 2, 0xFF909090u);
+        if (!s_w.nfilm) { tx(s_w.msg[0] ? s_w.msg : "No film.", 320.0f, 200.0f, 0xFFC0C0C0u); tx("|CROSS| Back", 320.0f, 380.0f, 0xFFC0C0C0u); break; }
+        if (s_w.done) {
+            tx(s_w.msg, 320.0f, 200.0f, 0xFF80FF80u);
+            tx("|CROSS| Back", 320.0f, 380.0f, 0xFFC0C0C0u);
+            break;
+        }
+        {
+            const QA *a = &s_w.film[s_w.qi];
+            snprintf(b, sizeof b, "Question %d of %d", s_w.qi + 1, s_w.nfilm);
+            tx(b, 320.0f, 126.0f, 0xFFC0C0C0u);
+            tx_wrap(a->q, 64, 320.0f, 150.0f, 20.0f, 2, 0xFFFFFFFFu);
+            if (s_w.phase >= 1)
+                for (i = 0; i < a->na; i++) {
+                    uint32_t col = s_w.phase == 2 ? (a->bonus[i] ? 0xFF60FF60u : i == s_w.chosen ? 0xFFFF6060u : 0xFF707070u)
+                                                  : (i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
+                    tx(a->a[i], 320.0f, 198.0f + 30.0f * (float)i, col);
+                }
+            if (s_w.phase == 2) tx(a->bonus[s_w.chosen] ? "Right." : "Not quite: the green one.", 320.0f, 330.0f, a->bonus[s_w.chosen] ? 0xFF60FF60u : 0xFFFF8080u);
+            tx(s_w.phase == 1 ? "|CROSS| Answer   |CIRCLE| Leave" : "|CROSS| Continue", 320.0f, 380.0f, 0xFFC0C0C0u);
+        }
+        break; }
+    case P_INTERVIEW:
+    case P_PRESSER: {
+        const QA *a = &s_w.qa[s_w.qi];
+        int pr = s_w.panel == P_PRESSER, chars = (int)(s_w.t * 45.0f);
+        float qy = pr ? 332.0f : 312.0f, ay = pr ? 372.0f : 352.0f;
+        if (pr) {
+            char me[48] = "", f[32], l[32];
+            uint32_t rec = me_rec();
+            tx("POSTGAME PRESS CONFERENCE", 320.0f, 30.0f, 0xFFFFFFFFu);
+            if (rec) { rec_name(rec, 0x10, f, sizeof f); rec_name(rec, 0x14, l, sizeof l); snprintf(me, sizeof me, "%c. %s", f[0], l); }
+            if (s_h.host) {
+                static const float card[3] = { 3.0f, 1.08f, 1.87f };
+                float sx, sy;
+                if (stage_project(card, &sx, &sy)) tx(me, sx, sy - 2.0f, 0xFF101010u);
+            } else tx(me, 320.0f, 268.0f, 0xFF101010u);
+        } else {
+            snprintf(b, sizeof b, "%s %d   %s %d", s_w.pg.me, s_w.pg.us, s_w.pg.opp, s_w.pg.them);
+            tx("POSTGAME", 160.0f, 40.0f, 0xFFFFD040u);
+            tx(b, 160.0f, 64.0f, 0xFFFFFFFFu);
+        }
+        tx(k_reporters[s_w.reporter][0], pr ? 90.0f : 85.0f, pr ? 452.0f : 428.0f, 0xFFFFFFFFu);
+        tx(k_reporters[s_w.reporter][1], pr ? 90.0f : 85.0f, pr ? 470.0f : 446.0f, 0xFFB0B0B0u);
+        if (s_w.done) {
+            tx(pr ? "That's all. Thanks, everybody." : "Thanks for your time. Congratulations.", 385.0f, qy, 0xFFFFFFFFu);
+            tx("|CROSS| Continue", 385.0f, qy + 100.0f, 0xFFC0C0C0u);
+        } else if (s_w.phase == 0) {
+            snprintf(b, sizeof b, "%.*s", chars, a->q);
+            tx_wrap(b, 52, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
+        } else if (s_w.phase == 1) {
+            tx_wrap(a->q, 52, 385.0f, qy - 10.0f, 18.0f, 2, 0xFFC0C0C0u);
+            for (i = 0; i < a->na; i++) tx(a->a[i], 390.0f, ay + 22.0f * (float)i, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
+        } else {
+            snprintf(b, sizeof b, "\"%s\"", a->a[s_w.chosen]);
+            tx_wrap(b, 52, 385.0f, qy, 20.0f, 2, 0xFFFFFFFFu);
+            tx("|CROSS| Next", 385.0f, qy + 100.0f, 0xFFC0C0C0u);
+        }
+        if (s_w.phase == 2 || s_w.done) {
+            float x = pr ? 470.0f : 260.0f, y = pr ? 120.0f : 66.0f;
+            if (!pr) y += 50.0f;
+            for (i = 0; i < METERS; i++) {
+                int d = s_w.done ? s_w.sum[i] : s_w.delta[i];
+                snprintf(b, sizeof b, "%s %s%d", k_meter_name[i], d > 0 ? "+" : "", d);
+                tx(b, x - (pr ? 0.0f : 100.0f) + (pr ? 70.0f : 0.0f) - (pr ? 70.0f : 0.0f), y - 10.0f + 28.0f * (float)i - (pr ? 0.0f : 50.0f),
+                   d > 0 ? 0xFF60FF60u : d < 0 ? 0xFFFF7070u : 0xFF909090u);
+            }
+        }
+        break; }
+    }
+    (void)m;
+}
+
+/* ---- the Practice Facility list (pushed from the Front Door) --------------------------------- */
+static void facility_action(uint32_t fsm, int row)
+{
+    switch (row) {
+    case 0: sound(SND_SELECT); s_w.armed = 0; s_w.pending_result = 0; leave(SD_ACT_PRACTICE); break;           /* Open Practice */
+    case 1: sound(SND_SELECT); gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_DRILLS); break;
+    case 2:
+        sound(SND_SELECT);
+        if (s_c.film_week == (int)MEM32(0x00E576B4u) + 1) { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); s_w.done = 1;
+            snprintf(s_w.msg, sizeof s_w.msg, "You've studied this week's film. Come back after the game."); s_w.nfilm = 1; }
+        else { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); }
+        break;
+    case 3: sound(SND_SELECT); gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_UPGRADE); break;
+    default: sound(SND_CURSOR); break;                                     /* the weight room: soon */
+    }
+}
+
+/* The pack's Scrimmage Settings (v0.9 descriptor 0x014F2828, the retail practice rows): with a
+ * drill armed, the other side's AI playcalling is switched on through the rows' own get/next
+ * (row +0x14 / +0x18), so the snaps run without a second player calling plays. Offence drills
+ * turn on the defence's, defence drills the offence's. Everything else stays the player's. */
+extern recomp_func_t recomp_lookup(uint32_t xbox_va);
+/* a guest function by address: the pack's (interpreted) or the title's (native) */
+static uint32_t vcall(uint32_t va, uint32_t ecx, uint32_t edx)
+{
+    uint32_t esp = g_esp, ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
+    g_ecx = ecx; g_edx = edx;
+    PUSH32(g_esp, MH_RET);
+    if (recomp_interp_dirty(va)) recomp_interp_call(va);
+    else { recomp_func_t f = recomp_lookup(va); if (f) f(); else g_eax = 0; }
+    g_esp = esp; g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+    return g_eax;
+}
+static void drill_settings(uint32_t fsm, uint32_t desc)
+{
+    uint32_t rows = MEM32(desc + 0x10u);
+    int k, g = s_w.armed ? k_drills[s_w.armed - 1].group : W_QB, defence = g == W_DL || g == W_LB || g == W_DB;
+    if (rows < 0x10000u || rows >= 0x04000000u) return;
+    for (k = 0; k < 16; k++) {
+        char lab[48];
+        uint32_t row = rows + 0x34u * (uint32_t)k, get, next;
+        int tries;
+        if (MEM32(row) == 3) break;
+        wtoa(res_ptr(row + 4u), lab, sizeof lab);
+        if (MEM32(row) != 5) continue;
+        if (_strnicmp(lab, defence ? "Offensive AI" : "Defensive AI", 12) &&
+            !(getenv("NFL2K5_MC_HOME_DRILL_BOTH_AI") && strstr(lab, "AI Playcalling"))) continue;     /* tests: CPU vs CPU */
+        get = MEM32(row + 0x14u); next = MEM32(row + 0x18u);
+        if (!get || !next) continue;
+        for (tries = 0; tries < 3; tries++) {
+            uint32_t v;
+            v = vcall(get, fsm, row) & 0xFFu;
+            fprintf(stderr, "[MCHOME] drill settings: \"%s\" = %u (get %08X next %08X)\n", lab, v, get, next);
+            if (v == 1) break;
+            vcall(next, fsm, row);
+        }
+    }
+    gcall(sub_0014FC60, fsm, 0);                  /* the rows show their new values */
+}
+
+/* Career Home came back: a finished drill session, or a game to talk about. */
+static void week_on_home(void)
+{
+    if (s_w.pending_result && s_w.armed) {
+        s_w.pending_result = 0;
+        panel_open(P_RESULT);
+        fprintf(stderr, "[MCHOME] practice session over: %s, %d snaps, %d attempts, +%d points\n", k_drills[s_w.armed - 1].name, s_w.snaps,
+                s_w.attempts, s_w.earned);
+        return;
+    }
+    if (s_w.pg.valid && s_w.pg.rec == me_rec() && s_c.pg_week != s_w.pg.week + 1) panel_open(P_INTERVIEW);
+}

@@ -559,6 +559,11 @@ int nfl2k5_hle_XInputGetState(void)
         }
     }
     host_gamepad(&g);
+    {   /* MyCareer week: drill snaps in practice (src/nfl2k5_mycareer_week.inc.c). Reads only;
+         * a no-op unless the MyCareer home is on (SOFTDRINK v0.9). */
+        extern void nfl2k5_mc_home_service(void);
+        nfl2k5_mc_home_service();
+    }
 #if !defined(__ANDROID__)
     {   /* Coach Mode: per-frame play-call hand-off, sideline camera and the
          * fast-forward toggle. Reads the pad only; never consumes input. A

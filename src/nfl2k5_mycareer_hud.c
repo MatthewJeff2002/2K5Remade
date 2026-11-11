@@ -349,7 +349,14 @@ static void grade_text(const char *g, float cx, float cy, float size, uint32_t c
 
 /* ---- the game's text --------------------------------------------------------- */
 
-static uint32_t font(int i) { return MEM32(FONTS + (uint32_t)i * 4u); }
+/* A font of the table; practice loads fewer of them (slot 3 is empty there, the bar's labels
+ * and the drill banner went blank), so an empty slot falls back to the first loaded one. */
+static uint32_t font(int i)
+{
+    uint32_t f = MEM32(FONTS + (uint32_t)i * 4u), k;
+    for (k = 0; !f && k < 8; k++) f = MEM32(FONTS + k * 4u);
+    return f;
+}
 
 static float text_w(int f, uint32_t w)
 {
@@ -978,6 +985,19 @@ static uint32_t ih_line(void)
     if (s.fullcam) cam_full_begin();
     if (s.diag) diag_fonts();
     if (s.style == 2) draw_modern(); else draw_native();
+    {   /* a MyCareer drill in practice: its banner at the top left (src/nfl2k5_mycareer_week.inc.c) */
+        extern int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns);
+        char a[96], b2[96];
+        if (nfl2k5_mc_home_drill_line(a, sizeof a, b2, sizeof b2)) {
+            float L = 640.0f - s.right + (s.fullcam ? 27.0f : 12.0f) - s.shift, T = s.top, W = 300.0f;
+            rect(L + 3.0f, T + 3.0f, W, 40.0f, 0x70000000u);
+            rrect(L, T, W, 17.0f, 0, 0xFF1A5AD0u, 0xFF0D2E8Eu, 0);
+            rect(L, T + 17.0f, W, 1.5f, 0xFFF2C200u);
+            rrect(L, T + 18.5f, W, 22.0f, 0, 0xEE2C2C2Cu, 0xEE0E0E0Eu, 0);
+            text(a, F_LABEL, L + 6.0f, T + 13.5f, 0xFFFFFFFFu, -1);
+            text(b2, F_LABEL, L + 6.0f, T + 34.0f, 0xFFF2C200u, -1);
+        }
+    }
     if (s.fullcam) cam_full_end();
     g_eax = eax; g_ebx = ebx; g_ecx = ecx; g_edx = edx; g_esi = player; g_edi = edi; g_ebp = ebp; g_esp = esp;
     return SD_LINE_EXIT;
