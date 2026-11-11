@@ -747,7 +747,7 @@ static void rivals_hub_text(void)
 static void rivals_door_label(void)
 {
     char b[STR_CHARS];
-    if (s_rvt.rival >= 0 && s_rvt.rival < s_rv.n) snprintf(b, sizeof b, "Play Next Game  (Rivalry Game)");
+    if (s_rvt.rival >= 0 && s_rvt.rival < s_rv.n) snprintf(b, sizeof b, "Play the Rivalry Game");
     else snprintf(b, sizeof b, "Play Next Game");
     h_put(s_h.rowlab[SCR_DOOR][0], b);
 }
