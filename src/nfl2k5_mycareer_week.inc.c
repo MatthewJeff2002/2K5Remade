@@ -1206,7 +1206,7 @@ static int panel_frame(uint32_t fsm)
             break;
         }
         if (s_w.phase == 0) {                                /* the question types in */
-            if (s_w.t > 0.8f || (edge & BTN_A)) {
+            if (s_w.t > (s_w.panel == P_PRESSER ? (float)strlen(a->q) / 45.0f + 1.4f + (s_w.qi == 0 ? 2.0f : 0.0f) : 0.8f) || (edge & BTN_A)) {
                 s_w.phase = 1; s_w.t = 0.0f; s_w.pick = 0;
                 call_line(s_w.panel == P_FILM ? 4 : 2 + (s_w.panel == P_PRESSER), "question", a->q);
                 edge &= ~BTN_A;
@@ -1266,51 +1266,120 @@ static void stage_box(float x0, float y0, float z0, float x1, float y1, float z1
     b->lo[0] = x0; b->lo[1] = y0; b->lo[2] = z0; b->hi[0] = x1; b->hi[1] = y1; b->hi[2] = z1; b->rgb = rgb; b->mat = mat;
 }
 
-/* the backdrop's texture: 1024 x 512, 8 x 8 tiles; shields and footballs on navy */
-static int backdrop_mesh(void)
+/* The MyPlayer's team colours: the front end's table at 0x4E7FE0 (80 entries of 0x1C: +0 the team
+ * code string, +8 primary, +0x0C secondary, ARGB), matched on the team's asset code (team +0x10C);
+ * docs in nfl2k5_team_files.c. Navy and red when the team is not found. */
+static void team_colours(uint32_t *pri, uint32_t *sec)
+{
+    uint32_t rec = me_rec(), slot, code, k;
+    int idx = -1;
+    *pri = 0xFF14285Au; *sec = 0xFFC8202Cu;
+    if (!rec || !(slot = my_team(rec, &idx)) || !(code = res_ptr(slot + 0x10Cu))) return;
+    for (k = 0; k < 80; k++) {
+        uint32_t e = 0x004E7FE0u + k * 0x1Cu, w = MEM32(e), i;
+        if (w < 0x10000u || w >= 0x04000000u) continue;
+        for (i = 0; i < 8; i++) { uint16_t c1 = MEM16(w + 2u * i), c2 = MEM16(code + 2u * i); if (c1 != c2) break; if (!c1) { i = 99; break; } }
+        if (i != 99) continue;
+        *pri = MEM32(e + 8u) | 0xFF000000u; *sec = MEM32(e + 0x0Cu) | 0xFF000000u;
+        return;
+    }
+}
+static uint32_t abgr(uint32_t argb) { return 0xFF000000u | ((argb & 0xFFu) << 16) | (argb & 0xFF00u) | ((argb >> 16) & 0xFFu); }
+static uint32_t shade(uint32_t argb, float k)
+{
+    uint32_t r = (uint32_t)fminf(255.0f, ((argb >> 16) & 0xFF) * k), g = (uint32_t)fminf(255.0f, ((argb >> 8) & 0xFF) * k), b = (uint32_t)fminf(255.0f, (argb & 0xFF) * k);
+    return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+/* the backdrop's texture: 1024 x 512, 8 x 8 tiles; a generic shield and a football in the team's
+ * colours (no real league or sponsor marks); one per team colour pair, made once */
+static int backdrop_mesh(uint32_t pri, uint32_t sec)
 {
     static uint32_t px[1024 * 512];
-    int x, y;
+    static struct { uint32_t pri, sec; int mesh; } made[4];
+    static int nmade;
+    uint32_t bg = abgr(shade(pri, 0.55f)), band = abgr(sec), body = abgr(pri), white = 0xFFF0F0F0u;
+    int x, y, k;
     float v[6 * 8];
-    if (s_backdrop_mesh != -2) return s_backdrop_mesh;
+    for (k = 0; k < nmade; k++) if (made[k].pri == pri && made[k].sec == sec) return made[k].mesh;
     for (y = 0; y < 512; y++)
         for (x = 0; x < 1024; x++) {
             int tx = x % 128, ty = y % 64, row = y / 64, alt = ((x / 128) + row) & 1;
             float u = (tx - 64.0f) / 64.0f, w = (ty - 32.0f) / 32.0f;       /* -1..1 in the tile */
-            uint32_t c = 0xFF3A1A0Cu;                                        /* ABGR: navy 0C1A3A */
+            uint32_t c = bg;
             if (!alt) {
-                /* a shield: flat top, curved point at the bottom; red top band, white edge */
+                /* a shield: flat top, curved point at the bottom; a band in the second colour, white edge */
                 float sw = 0.42f * (w < 0.2f ? 1.0f : sqrtf(fmaxf(0.0f, 1.0f - (w - 0.2f) / 0.75f)));
                 float au = fabsf(u);
                 if (w > -0.75f && w < 0.95f && au < sw) {
-                    c = w < -0.15f ? 0xFF2C20C8u : 0xFF5A3A16u;                 /* red C8202C, blue 163A5A */
-                    if (au > sw - 0.07f || w < -0.68f) c = 0xFFF0F0F0u;
-                    if (w > 0.05f && w < 0.6f && au < 0.05f + 0.25f * (w - 0.05f) && au > 0.25f * (w - 0.05f) - 0.05f) c = 0xFFF0F0F0u;
+                    c = w < -0.15f ? band : body;
+                    if (au > sw - 0.07f || w < -0.68f) c = white;
+                    if (w > 0.05f && w < 0.6f && au < 0.05f + 0.25f * (w - 0.05f) && au > 0.25f * (w - 0.05f) - 0.05f) c = white;
                 }
             } else {
                 /* a football: a pointed ellipse with white laces */
                 float e = (u * u) / (0.5f * 0.5f) + (w * w) / (0.36f * 0.36f) * (1.0f + 0.6f * fabsf(u));
                 if (e < 1.0f) {
                     c = 0xFF1A3A7Au;                                         /* brown 7A3A1A */
-                    if (fabsf(w) < 0.06f && fabsf(u) < 0.22f) c = 0xFFF0F0F0u;
-                    if (fabsf(u) < 0.2f && fmodf(fabsf(u) + 0.03f, 0.1f) < 0.04f && fabsf(w) < 0.16f) c = 0xFFF0F0F0u;
-                    if (fabsf(u) > 0.36f && fabsf(u) < 0.4f) c = 0xFFF0F0F0u;
+                    if (fabsf(w) < 0.06f && fabsf(u) < 0.22f) c = white;
+                    if (fabsf(u) < 0.2f && fmodf(fabsf(u) + 0.03f, 0.1f) < 0.04f && fabsf(w) < 0.16f) c = white;
+                    if (fabsf(u) > 0.36f && fabsf(u) < 0.4f) c = white;
                 }
             }
             px[y * 1024 + x] = c;
         }
-    {   /* one quad, 5.6 x 2.8 m, at z = 0.06, facing +z: two triangles (position, normal, uv) */
-        static const float q[6][4] = { { 0, 0, 0, 1 }, { 1, 0, 1, 1 }, { 1, 1, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1, 0 }, { 0, 1, 0, 0 } };
+    {   /* one quad, 7 x 3 m centred on x = 5, at z = 0.06, facing +z: two triangles (position, normal, uv) */
+        static const float qd[6][4] = { { 0, 0, 0, 1 }, { 1, 0, 1, 1 }, { 1, 1, 1, 0 }, { 0, 0, 0, 1 }, { 1, 1, 1, 0 }, { 0, 1, 0, 0 } };
         int i;
         for (i = 0; i < 6; i++) {
             float *o = v + i * 8;
-            o[0] = 0.2f + 5.6f * q[i][0]; o[1] = 0.0f + 2.8f * q[i][1]; o[2] = 0.06f;
-            o[3] = 0; o[4] = 0; o[5] = 1; o[6] = q[i][2]; o[7] = q[i][3];
+            o[0] = 1.5f + 7.0f * qd[i][0]; o[1] = 0.25f + 3.0f * qd[i][1]; o[2] = 0.06f;
+            o[3] = 0; o[4] = 0; o[5] = 1; o[6] = qd[i][2] * 1.25f; o[7] = qd[i][3];
         }
     }
-    s_backdrop_mesh = xbox_HostMeshAdd(v, 6, px, 1024, 512, HS_MAT_FABRIC);
-    fprintf(stderr, "[MCHOME] press room backdrop: mesh %d\n", s_backdrop_mesh);
-    return s_backdrop_mesh;
+    k = xbox_HostMeshAdd(v, 6, px, 1024, 512, HS_MAT_FABRIC);
+    if (nmade < 4) { made[nmade].pri = pri; made[nmade].sec = sec; made[nmade].mesh = k; nmade++; }
+    fprintf(stderr, "[MCHOME] press room backdrop %08X/%08X: mesh %d\n", pri, sec, k);
+    return k;
+}
+
+/* A low-poly person from boxes (the host scene draws boxes): seated in a chair facing the stage
+ * (-z), or standing facing the audience (+z). Returns the first box of the upper body (for the
+ * breathing), -1 if the scene is full. */
+static int s_body0, s_body1;                          /* the player's breathing boxes */
+static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uint32_t pants, uint32_t skin, uint32_t hair)
+{
+    int first;
+    if (seated) {
+        stage_box(x - 0.24f, 0.44f, z - 0.22f, x + 0.24f, 0.49f, z + 0.24f, 0x1C1C22, HS_MAT_FABRIC);        /* the chair */
+        stage_box(x - 0.24f, 0.49f, z + 0.20f, x + 0.24f, 0.98f, z + 0.25f, 0x1C1C22, HS_MAT_FABRIC);
+        stage_box(x - 0.18f, 0.49f, z - 0.30f, x + 0.18f, 0.62f, z + 0.10f, pants, HS_MAT_FABRIC);           /* thighs */
+        stage_box(x - 0.17f, 0.0f, z - 0.36f, x - 0.03f, 0.49f, z - 0.22f, pants, HS_MAT_FABRIC);            /* shins */
+        stage_box(x + 0.03f, 0.0f, z - 0.36f, x + 0.17f, 0.49f, z - 0.22f, pants, HS_MAT_FABRIC);
+        first = s_stage.nbox;
+        stage_box(x - 0.20f, 0.60f, z - 0.02f, x + 0.20f, 1.14f, z + 0.18f, shirt, HS_MAT_FABRIC);           /* torso */
+        stage_box(x - 0.28f, 0.74f, z - 0.02f, x - 0.20f, 1.10f, z + 0.12f, shirt, HS_MAT_FABRIC);           /* arms */
+        if (hand_up) stage_box(x + 0.20f, 1.06f, z - 0.02f, x + 0.28f, 1.62f, z + 0.10f, shirt, HS_MAT_FABRIC);
+        else stage_box(x + 0.20f, 0.74f, z - 0.02f, x + 0.28f, 1.10f, z + 0.12f, shirt, HS_MAT_FABRIC);
+        if (hand_up) stage_box(x + 0.20f, 1.62f, z - 0.02f, x + 0.28f, 1.72f, z + 0.08f, skin, HS_MAT_MATTE);
+        else stage_box(x - 0.12f, 0.62f, z - 0.28f, x + 0.08f, 0.65f, z - 0.12f, 0xF0F0E8, HS_MAT_MATTE);  /* a notepad */
+        stage_box(x - 0.05f, 1.14f, z + 0.02f, x + 0.05f, 1.20f, z + 0.12f, skin, HS_MAT_MATTE);             /* neck */
+        stage_box(x - 0.10f, 1.20f, z - 0.04f, x + 0.10f, 1.44f, z + 0.16f, skin, HS_MAT_MATTE);             /* head */
+        stage_box(x - 0.11f, 1.38f, z - 0.02f, x + 0.11f, 1.47f, z + 0.17f, hair, HS_MAT_FABRIC);
+        return first;
+    }
+    /* standing behind the podium: the legs are hidden by it */
+    stage_box(x - 0.18f, 0.25f, z - 0.10f, x + 0.18f, 1.02f, z + 0.10f, pants, HS_MAT_FABRIC);
+    first = s_stage.nbox;
+    stage_box(x - 0.24f, 1.00f, z - 0.12f, x + 0.24f, 1.56f, z + 0.12f, shirt, HS_MAT_FABRIC);               /* jersey */
+    stage_box(x - 0.36f, 1.42f, z - 0.14f, x + 0.36f, 1.62f, z + 0.14f, shirt, HS_MAT_FABRIC);               /* shoulders */
+    stage_box(x - 0.36f, 1.50f, z + 0.06f, x + 0.36f, 1.54f, z + 0.145f, pants, HS_MAT_MATTE);               /* a stripe */
+    stage_box(x - 0.40f, 1.05f, z - 0.08f, x - 0.30f, 1.45f, z + 0.10f, shirt, HS_MAT_FABRIC);               /* arms */
+    stage_box(x + 0.30f, 1.05f, z - 0.08f, x + 0.40f, 1.45f, z + 0.10f, shirt, HS_MAT_FABRIC);
+    stage_box(x - 0.06f, 1.60f, z - 0.05f, x + 0.06f, 1.68f, z + 0.07f, skin, HS_MAT_MATTE);                 /* neck */
+    stage_box(x - 0.11f, 1.66f, z - 0.10f, x + 0.11f, 1.93f, z + 0.12f, skin, HS_MAT_MATTE);                 /* head */
+    stage_box(x - 0.115f, 1.86f, z - 0.11f, x + 0.115f, 1.96f, z + 0.10f, hair, HS_MAT_FABRIC);
+    return first;
 }
 
 static void stage_build(int kind)
@@ -1321,41 +1390,87 @@ static void stage_build(int kind)
     s_stage.highlight = -1;
     s_stage_kind = kind;
     if (kind == STG_PRESS) {
-        /* the room: 6 x 6 m, the backdrop on the back wall (z = 0), the table, the microphones */
-        s_stage.sky[0] = 0.55f; s_stage.sky[1] = 0.58f; s_stage.sky[2] = 0.66f;
-        s_stage.ground[0] = 0.18f; s_stage.ground[1] = 0.16f; s_stage.ground[2] = 0.15f;
-        stage_box(0, -0.1f, 0, 6, 0, 6, 0x2A2C34, HS_MAT_FABRIC);           /* carpet */
-        stage_box(0, 0, -0.1f, 6, 3.2f, 0, 0x1A2238, HS_MAT_MATTE);          /* back wall */
-        stage_box(-0.1f, 0, 0, 0, 3.2f, 6, 0x22252E, HS_MAT_MATTE);
-        stage_box(6, 0, 0, 6.1f, 3.2f, 6, 0x22252E, HS_MAT_MATTE);
-        stage_box(0, 3.2f, 0, 6, 3.3f, 6, 0x1C1C20, HS_MAT_MATTE);           /* ceiling */
-        stage_box(0.6f, 0, 0.7f, 5.4f, 0.22f, 2.3f, 0x30323A, HS_MAT_FABRIC); /* the riser */
-        stage_box(1.2f, 0.95f, 1.15f, 4.8f, 1.0f, 1.95f, 0x2A1E18, HS_MAT_WOOD);  /* the table top */
-        stage_box(1.2f, 0.22f, 1.85f, 4.8f, 0.95f, 1.95f, 0x101C3A, HS_MAT_FABRIC); /* its skirt */
-        stage_box(1.2f, 0.62f, 1.952f, 4.8f, 0.7f, 1.96f, 0xC8202C, HS_MAT_MATTE);  /* a red band */
-        stage_box(2.55f, 1.0f, 1.82f, 3.45f, 1.16f, 1.86f, 0xF0F0F0, HS_MAT_MATTE); /* the name card */
-        for (i = 0; i < 5; i++) {                                              /* microphones and their flags */
-            float x = 2.45f + 0.27f * (float)i, z = 1.55f - 0.04f * (float)(i & 1);
-            static const uint32_t flag[5] = { 0xC8202C, 0x2050C0, 0xE0E0E0, 0x20A040, 0xD08020 };
-            stage_box(x - 0.012f, 1.0f, z - 0.012f, x + 0.012f, 1.34f, z + 0.012f, 0x101010, HS_MAT_MATTE);
-            stage_box(x - 0.035f, 1.34f, z - 0.035f, x + 0.035f, 1.42f, z + 0.035f, 0x181818, HS_MAT_FABRIC);
-            stage_box(x - 0.05f, 1.22f, z - 0.05f, x + 0.05f, 1.29f, z + 0.05f, flag[i], HS_MAT_MATTE);
+        /* An NBA 2K-style press room, 10 x 8 m: the step-and-repeat on the back wall (z = 0), the stage
+         * with the podium, a side table, three rows of reporters facing it, TV cameras on tripods at the
+         * back, light stands. The player stands at the podium (x 5, z 1.25): a figure in the team's
+         * colours for now (the game draws its player models only inside a match or on its own edit
+         * pages); the camera cuts and the Q&A do not depend on it. */
+        static const uint32_t k_shirt[6] = { 0x2A3A5A, 0x5A2A2A, 0x3A3A3A, 0x6A6A70, 0x24484A, 0x4A3A60 };
+        static const uint32_t k_skin[4] = { 0xE0B898, 0xB07A54, 0x7A4E32, 0xF0CBAE };
+        static const uint32_t k_hair[4] = { 0x2A1E16, 0x101010, 0x6A4A2A, 0x8A8070 };
+        uint32_t pri, sec;
+        int r, c, n = 0;
+        team_colours(&pri, &sec);
+        s_stage.sky[0] = 0.5f; s_stage.sky[1] = 0.52f; s_stage.sky[2] = 0.6f;
+        s_stage.ground[0] = 0.2f; s_stage.ground[1] = 0.18f; s_stage.ground[2] = 0.17f;
+        stage_box(0, -0.1f, 0, 10, 0, 8, 0x26282E, HS_MAT_FABRIC);                 /* carpet */
+        stage_box(0, 0, -0.1f, 10, 3.6f, 0, shade(pri, 0.35f) & 0xFFFFFF, HS_MAT_MATTE);   /* back wall */
+        stage_box(-0.1f, 0, 0, 0, 3.6f, 8, 0x2A2C34, HS_MAT_MATTE);
+        stage_box(10, 0, 0, 10.1f, 3.6f, 8, 0x2A2C34, HS_MAT_MATTE);
+        stage_box(0, 0, 8, 10, 3.6f, 8.1f, 0x22242A, HS_MAT_MATTE);
+        stage_box(0, 3.6f, 0, 10, 3.7f, 8, 0x1A1A1E, HS_MAT_MATTE);                /* ceiling */
+        stage_box(1.0f, 0, 0.2f, 9.0f, 0.25f, 2.6f, 0x1E1E24, HS_MAT_FABRIC);      /* the stage */
+        stage_box(1.0f, 0.22f, 2.58f, 9.0f, 0.25f, 2.62f, sec & 0xFFFFFF, HS_MAT_MATTE);
+        /* the podium: body, top, the front panel in the team's colour with a band, two microphones */
+        stage_box(4.55f, 0.25f, 1.45f, 5.45f, 1.30f, 1.95f, 0x18181C, HS_MAT_WOOD);
+        stage_box(4.50f, 1.30f, 1.40f, 5.50f, 1.36f, 2.00f, 0x2A2A30, HS_MAT_WOOD);
+        stage_box(4.60f, 0.35f, 1.95f, 5.40f, 1.24f, 1.97f, pri & 0xFFFFFF, HS_MAT_MATTE);
+        stage_box(4.60f, 0.95f, 1.97f, 5.40f, 1.05f, 1.98f, sec & 0xFFFFFF, HS_MAT_MATTE);
+        stage_box(4.80f, 0.50f, 1.97f, 5.20f, 0.85f, 1.985f, 0xF0F0F0, HS_MAT_MATTE);   /* a shield panel */
+        for (c = 0; c < 2; c++) {
+            float x = 4.90f + 0.20f * (float)c;
+            stage_box(x - 0.008f, 1.36f, 1.55f, x + 0.008f, 1.62f, 1.57f, 0x101010, HS_MAT_MATTE);
+            stage_box(x - 0.025f, 1.60f, 1.50f, x + 0.025f, 1.65f, 1.60f, 0x202020, HS_MAT_FABRIC);
         }
-        stage_box(2.6f, 0.22f, 0.75f, 3.4f, 1.25f, 1.05f, 0x18181C, HS_MAT_FABRIC);   /* the chair's back */
-        for (i = 0; i < 4; i++) stage_box(0.9f + 1.2f * (float)i, 3.0f, 3.0f, 1.3f + 1.2f * (float)i, 3.08f, 3.4f, 0xFFFFFF, HS_MAT_EMISSIVE);
-        { XboxHostLight l = { { 3.0f, 2.8f, 4.0f }, { 1.5f, 1.45f, 1.4f }, 7.0f }; s_stage.light[0] = l; }
-        { XboxHostLight l = { { 1.0f, 2.6f, 2.5f }, { 0.7f, 0.75f, 0.9f }, 5.0f }; s_stage.light[1] = l; }
-        { XboxHostLight l = { { 5.0f, 2.6f, 2.5f }, { 0.7f, 0.75f, 0.9f }, 5.0f }; s_stage.light[2] = l; }
-        s_stage.nlight = 3;
-        s_stage.room[0] = 0; s_stage.room[1] = 0; s_stage.room[2] = 6; s_stage.room[3] = 6; s_stage.ceiling = 3.2f;
-        if (backdrop_mesh() >= 0) {
-            XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
-            memset(in, 0, sizeof *in);
-            in->mesh = s_backdrop_mesh; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
+        s_body0 = person(5.0f, 1.20f, 0, 0, pri & 0xFFFFFF, sec & 0xFFFFFF, 0xB07A54, 0x101010);
+        s_body1 = s_stage.nbox;
+        /* the side table on the stage: cloth in the team's colour, two bottles */
+        stage_box(6.6f, 0.25f, 1.0f, 8.6f, 0.98f, 1.7f, pri & 0xFFFFFF, HS_MAT_FABRIC);
+        stage_box(6.6f, 0.98f, 1.0f, 8.6f, 1.02f, 1.7f, 0xE8E8E8, HS_MAT_FABRIC);
+        stage_box(7.2f, 1.02f, 1.3f, 7.27f, 1.24f, 1.37f, 0x80C0F0, HS_MAT_GLASS);
+        stage_box(7.9f, 1.02f, 1.3f, 7.97f, 1.24f, 1.37f, 0x80C0F0, HS_MAT_GLASS);
+        /* the reporters: three rows of six, most seats taken; the one asking raises a hand */
+        for (r = 0; r < 3; r++)
+            for (c = 0; c < 6; c++) {
+                float x = 2.25f + 1.1f * (float)c, z = 4.0f + 1.25f * (float)r;
+                int taken = ((r * 7 + c * 5) % 4) != 0, asking = r == 1 && c == 1 + (s_w.reporter % 4);
+                if (!taken && !asking) { int b0 = s_stage.nbox; person(x, z, 1, 0, 0, 0, 0, 0); s_stage.nbox = b0 + 2; continue; }  /* an empty chair */
+                person(x, z, 1, asking, k_shirt[(n + r) % 6], 0x2A2A30, k_skin[(n * 3 + c) % 4], k_hair[(n + 2 * r) % 4]);
+                n++;
+            }
+        /* TV cameras on tripods at the back, light stands at the sides */
+        for (c = 0; c < 3; c++) {
+            float x = 2.5f + 2.5f * (float)c, z = 7.6f;
+            stage_box(x - 0.02f, 0.0f, z - 0.02f, x + 0.02f, 1.45f, z + 0.02f, 0x202020, HS_MAT_MATTE);
+            stage_box(x - 0.30f, 0.0f, z - 0.02f, x + 0.30f, 0.04f, z + 0.02f, 0x202020, HS_MAT_MATTE);
+            stage_box(x - 0.02f, 0.0f, z - 0.30f, x + 0.02f, 0.04f, z + 0.30f, 0x202020, HS_MAT_MATTE);
+            stage_box(x - 0.14f, 1.45f, z - 0.30f, x + 0.14f, 1.72f, z + 0.20f, 0x2A2A2E, HS_MAT_MATTE);
+            stage_box(x - 0.08f, 1.50f, z - 0.55f, x + 0.08f, 1.66f, z - 0.30f, 0x101012, HS_MAT_GLASS);
+            stage_box(x + 0.08f, 1.60f, z - 0.05f, x + 0.12f, 1.66f, z + 0.02f, 0xD02020, HS_MAT_EMISSIVE);   /* tally light */
         }
-        s_stage.eye[0] = 3.0f; s_stage.eye[1] = 1.45f; s_stage.eye[2] = 5.6f;
-        s_stage.at[0] = 3.0f; s_stage.at[1] = 1.25f; s_stage.at[2] = 1.0f;
-        s_stage.fov_y = 38.0f;
+        for (c = 0; c < 2; c++) {
+            float x = c ? 9.3f : 0.7f, z = 3.2f;
+            stage_box(x - 0.02f, 0.0f, z - 0.02f, x + 0.02f, 2.6f, z + 0.02f, 0x202020, HS_MAT_MATTE);
+            stage_box(x - 0.30f, 2.45f, z - 0.05f, x + 0.30f, 2.95f, z + 0.03f, 0x18181A, HS_MAT_MATTE);
+            stage_box(x - 0.26f, 2.49f, z - 0.07f, x + 0.26f, 2.91f, z - 0.05f, 0xFFF4E0, HS_MAT_EMISSIVE);
+        }
+        for (c = 0; c < 4; c++) stage_box(1.5f + 2.2f * (float)c, 3.55f, 2.8f, 2.3f + 2.2f * (float)c, 3.6f, 3.6f, 0xFFFFFF, HS_MAT_EMISSIVE);
+        { XboxHostLight l = { { 5.0f, 3.2f, 4.2f }, { 1.7f, 1.65f, 1.6f }, 9.0f }; s_stage.light[0] = l; }
+        { XboxHostLight l = { { 1.0f, 2.7f, 3.0f }, { 0.9f, 0.9f, 1.0f }, 7.0f }; s_stage.light[1] = l; }
+        { XboxHostLight l = { { 9.0f, 2.7f, 3.0f }, { 0.9f, 0.9f, 1.0f }, 7.0f }; s_stage.light[2] = l; }
+        { XboxHostLight l = { { 5.0f, 2.6f, 6.0f }, { 0.6f, 0.6f, 0.65f }, 6.0f }; s_stage.light[3] = l; }
+        s_stage.nlight = 4;
+        s_stage.room[0] = 0; s_stage.room[1] = 0; s_stage.room[2] = 10; s_stage.room[3] = 8; s_stage.ceiling = 3.6f;
+        {
+            int m = backdrop_mesh(pri, sec);
+            if (m >= 0) {
+                XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
+                memset(in, 0, sizeof *in);
+                in->mesh = m; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
+            }
+        }
+        s_stage.fov_y = 50.0f;
+        fprintf(stderr, "[MCHOME] press room: %d boxes (of %d), %d reporters\n", s_stage.nbox, XBOX_HOSTSCENE_BOXES, n);
     } else if (kind == STG_SIDELINE) {
         /* the sideline after the game: turf with yard lines, the wall, the stands, the lights */
         s_stage.sky[0] = 0.25f; s_stage.sky[1] = 0.3f; s_stage.sky[2] = 0.42f;
@@ -1385,11 +1500,57 @@ static void stage_build(int kind)
 }
 
 /* the scene to draw instead of the home, or NULL */
+/* The press conference's cuts, as a broadcast: wide to open and to close, the reporter while the
+ * question is asked, the player at the podium while he answers; a slow sway so nothing is still,
+ * and the player breathes. */
+enum { SHOT_WIDE, SHOT_REPORTER, SHOT_PODIUM };
+static int press_shot(void)
+{
+    if (s_w.done) return SHOT_WIDE;
+    if (s_w.phase == 0) return s_w.qi == 0 && s_w.t < 2.0f ? SHOT_WIDE : SHOT_REPORTER;
+    return SHOT_PODIUM;
+}
+
+static void press_camera(void)
+{
+    float t = s_h.anim, e[3], at[3], fov;
+    int shot = press_shot(), k;
+    float rx = 2.25f + 1.1f * (float)(1 + s_w.reporter % 4), rz = 4.0f + 1.25f;
+    static int last = -1;
+    switch (shot) {
+    case SHOT_REPORTER:
+        e[0] = rx + 1.3f; e[1] = 1.55f; e[2] = 2.4f; at[0] = rx; at[1] = 1.15f; at[2] = rz; fov = 30.0f;
+        break;
+    case SHOT_PODIUM:
+        e[0] = 5.55f; e[1] = 1.62f; e[2] = 4.2f; at[0] = 5.0f; at[1] = 1.55f; at[2] = 1.2f; fov = 22.0f;
+        break;
+    default:
+        e[0] = 5.0f; e[1] = 2.6f; e[2] = 7.9f; at[0] = 5.0f; at[1] = 1.3f; at[2] = 1.2f; fov = 52.0f;
+        break;
+    }
+    e[0] += 0.05f * sinf(t * 0.45f); e[1] += 0.025f * sinf(t * 0.7f); at[0] += 0.03f * sinf(t * 0.37f);
+    for (k = 0; k < 3; k++) { s_stage.eye[k] = e[k]; s_stage.at[k] = at[k]; }
+    s_stage.fov_y = fov;
+    if (shot != last) { MH_LOG("press camera: %s\n", shot == SHOT_WIDE ? "wide" : shot == SHOT_REPORTER ? "reporter" : "podium"); last = shot; }
+    {   /* breathing: the player's upper body rises and falls a centimetre */
+        static float base[16][2];
+        static int based = -1;
+        float dy = 0.008f * sinf(t * 1.7f);
+        int i;
+        if (based != s_body0) { for (i = 0; i < 16 && s_body0 + i < s_body1; i++) { base[i][0] = s_stage.box[s_body0 + i].lo[1]; base[i][1] = s_stage.box[s_body0 + i].hi[1]; } based = s_body0; }
+        for (i = 0; i < 16 && s_body0 + i < s_body1; i++) { s_stage.box[s_body0 + i].lo[1] = base[i][0] + dy; s_stage.box[s_body0 + i].hi[1] = base[i][1] + dy; }
+    }
+}
+
 static const XboxHostScene *week_stage(void)
 {
+    static int built_reporter = -1;
     if (!s_h.host) return NULL;
-    if (s_w.panel == P_PRESSER) stage_build(STG_PRESS);
-    else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
+    if (s_w.panel == P_PRESSER) {
+        if (built_reporter != s_w.reporter) { s_stage_kind = STG_NONE; built_reporter = s_w.reporter; }
+        stage_build(STG_PRESS);
+        press_camera();
+    } else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
     else return NULL;
     s_stage.time = s_h.anim;
     return &s_stage;
@@ -1421,17 +1582,9 @@ static void panel_rects(void)
     int m;
     if (!s_w.panel) return;
     if (s_w.panel == P_PRESSER && s_h.host) {
-        /* the host-drawn press room is under this: the player's portrait in the chair, the card */
-        static const float seat[3] = { 3.0f, 1.62f, 1.0f };
-        float sx, sy;
-        uint32_t tex = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
-        if (stage_project(seat, &sx, &sy)) {
-            rect(sx - 66.0f, sy - 70.0f, 132.0f, 124.0f, 0xFF26254Au);
-            if (tex) rect_tex(sx - 60.0f, sy - 64.0f, 120.0f, 112.0f, tex, 0xFFFFFFFFu);
-        }
-        rect(20.0f, 294.0f, 600.0f, 150.0f, 0xD0000000u);
-        rect(30.0f, 302.0f, 110.0f, 104.0f, 0xFF26254Au);
-        if (tex) rect_tex(35.0f, 307.0f, 100.0f, 94.0f, tex, 0xFFC8D0FFu);
+        /* the 3D press room is under this: a lower third for the question and the answers */
+        rect(20.0f, 294.0f, 600.0f, 150.0f, 0xC8000000u);
+        rect(20.0f, 294.0f, 600.0f, 3.0f, 0xFFC8202Cu);
     } else if (s_w.panel == P_PRESSER) {
         /* the press room: a step-and-repeat backdrop, the table, the microphones */
         int r, c;
@@ -1601,11 +1754,8 @@ static void panel_text(void)
             uint32_t rec = me_rec();
             tx("POSTGAME PRESS CONFERENCE", 320.0f, 30.0f, 0xFFFFFFFFu);
             if (rec) { rec_name(rec, 0x10, f, sizeof f); rec_name(rec, 0x14, l, sizeof l); snprintf(me, sizeof me, "%c. %s", f[0], l); }
-            if (s_h.host) {
-                static const float card[3] = { 3.0f, 1.08f, 1.87f };
-                float sx, sy;
-                if (stage_project(card, &sx, &sy)) tx(me, sx, sy - 2.0f, 0xFF101010u);
-            } else tx(me, 320.0f, 268.0f, 0xFF101010u);
+            if (!s_h.host) tx(me, 320.0f, 268.0f, 0xFF101010u);
+            else if (press_shot() == SHOT_PODIUM) tx(me, 320.0f, 284.0f, 0xFFFFFFFFu);       /* the player's name, a lower-third tag */
         } else {
             snprintf(b, sizeof b, "%s %d   %s %d", s_w.pg.me, s_w.pg.us, s_w.pg.opp, s_w.pg.them);
             tx("POSTGAME", 170.0f, 46.0f, 0xFFFFD040u);
