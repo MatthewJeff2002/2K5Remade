@@ -694,9 +694,11 @@ static void drill_settings(uint32_t fsm, uint32_t desc);
 void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points);
 static void panel_open(int p);
 #define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
+static void podium_model_stop(void);
 void nfl2k5_mc_home_service(void)
 {
     if (!s_h.on) return;
+    if (s_w.panel != P_PRESSER) podium_model_stop();
     {   /* tests only: NFL2K5_MC_HOME_TEST_QUARTER=<minutes> keeps the game's quarter length (0xE6000C,
          * read at match start) short, so a scripted MyCareer game reaches its final whistle */
         static int q = -1;
@@ -1361,48 +1363,114 @@ static int backdrop_mesh(uint32_t pri, uint32_t sec)
     return k;
 }
 
-/* A low-poly person from boxes (the host scene draws boxes): seated in a chair facing the stage
- * (-z), or standing facing the audience (+z). Returns the first box of the upper body (for the
- * breathing), -1 if the scene is full. */
-static int s_body0, s_body1;                          /* the player's breathing boxes */
+/* People made of smooth parts: a unit sphere and a unit capsule (both 1 m across, centred on the
+ * origin, the capsule along y), generated once per colour and placed scaled -- shaded by the host
+ * renderer like any model, so they read as rounded figures rather than boxes. */
+static int shape_mesh(int capsule, uint32_t rgb)
+{
+    static struct { uint32_t rgb; int capsule, id; } cache[64];
+    static int n;
+    enum { SEG = 14, RING = 10 };
+    static float v[SEG * (RING + 2) * 6 * 8];
+    uint32_t px[16];
+    int i, j, k, nv = 0;
+    for (i = 0; i < n; i++) if (cache[i].rgb == rgb && cache[i].capsule == capsule) return cache[i].id;
+    if (n >= 64) return -1;
+    for (i = 0; i < 16; i++) px[i] = abgr(0xFF000000u | rgb);
+    /* a lat-long sphere of radius 0.5; the capsule pulls its two halves apart to 0.25 and squeezes the radius */
+    for (j = 0; j < RING + 1; j++)
+        for (i = 0; i < SEG; i++) {
+            float th[2], ph[2], P[4][3], N[4][3];
+            int c;
+            th[0] = 3.14159265f * (float)j / (float)(RING + 1); th[1] = 3.14159265f * (float)(j + 1) / (float)(RING + 1);
+            ph[0] = 6.2831853f * (float)i / (float)SEG; ph[1] = 6.2831853f * (float)(i + 1) / (float)SEG;
+            for (c = 0; c < 4; c++) {
+                float tt = th[c >> 1], pp = ph[(c == 1 || c == 2) ? 1 : 0];
+                float nx = sinf(tt) * cosf(pp), ny = cosf(tt), nz = sinf(tt) * sinf(pp);
+                N[c][0] = nx; N[c][1] = ny; N[c][2] = nz;
+                if (capsule) { P[c][0] = 0.5f * nx; P[c][1] = 0.25f * ny + (ny >= 0.0f ? 0.25f : -0.25f); P[c][2] = 0.5f * nz; }
+                else { P[c][0] = 0.5f * nx; P[c][1] = 0.5f * ny; P[c][2] = 0.5f * nz; }
+            }
+            {   /* two triangles: 0 1 2, 0 2 3 (outward winding, as the box faces) */
+                static const int tri[6] = { 0, 2, 1, 0, 3, 2 };
+                for (k = 0; k < 6; k++) {
+                    float *o = v + (size_t)nv * 8;
+                    int c2 = tri[k];
+                    o[0] = P[c2][0]; o[1] = P[c2][1]; o[2] = P[c2][2];
+                    o[3] = N[c2][0]; o[4] = N[c2][1]; o[5] = N[c2][2];
+                    o[6] = 0.5f; o[7] = 0.5f;
+                    nv++;
+                }
+            }
+        }
+    cache[n].rgb = rgb; cache[n].capsule = capsule;
+    cache[n].id = xbox_HostMeshAdd(v, nv, px, 4, 4, HS_MAT_FABRIC);
+    return cache[n++].id;
+}
+
+/* one part: a shape of size (sx, sy, sz) centred at (x, y, z); along_z lays a capsule along z */
+static void part(int capsule, uint32_t rgb, float x, float y, float z, float sx, float sy, float sz, int along_z)
+{
+    XboxHostMeshInst *in;
+    int id = shape_mesh(capsule, rgb & 0xFFFFFF);
+    if (id < 0 || s_stage.nmesh >= XBOX_HOSTSCENE_MESHES) return;
+    in = &s_stage.mesh[s_stage.nmesh++];
+    memset(in, 0, sizeof *in);
+    in->mesh = id;
+    in->m[0] = sx;
+    if (along_z) { in->m[6] = sy; in->m[9] = sz; }     /* local y -> z, local z -> y */
+    else { in->m[5] = sy; in->m[10] = sz; }
+    in->m[12] = x; in->m[13] = y; in->m[14] = z; in->m[15] = 1.0f;
+}
+
+/* A person: seated in a chair facing the stage (-z), or standing at the podium facing the
+ * audience (+z). The chair is boxes; the body is smooth parts. Returns the first mesh instance of
+ * the upper body (the breathing moves s_body0 .. s_body1). */
+static int s_body0, s_body1;
 static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uint32_t pants, uint32_t skin, uint32_t hair)
 {
     int first;
     if (seated) {
-        stage_box(x - 0.24f, 0.44f, z - 0.22f, x + 0.24f, 0.49f, z + 0.24f, 0x1C1C22, HS_MAT_FABRIC);        /* the chair */
-        stage_box(x - 0.24f, 0.49f, z + 0.20f, x + 0.24f, 0.98f, z + 0.25f, 0x1C1C22, HS_MAT_FABRIC);
-        stage_box(x - 0.18f, 0.49f, z - 0.30f, x + 0.18f, 0.62f, z + 0.10f, pants, HS_MAT_FABRIC);           /* thighs */
-        stage_box(x - 0.17f, 0.0f, z - 0.36f, x - 0.03f, 0.49f, z - 0.22f, pants, HS_MAT_FABRIC);            /* shins */
-        stage_box(x + 0.03f, 0.0f, z - 0.36f, x + 0.17f, 0.49f, z - 0.22f, pants, HS_MAT_FABRIC);
-        first = s_stage.nbox;
-        stage_box(x - 0.20f, 0.60f, z - 0.02f, x + 0.20f, 1.14f, z + 0.18f, shirt, HS_MAT_FABRIC);           /* torso */
-        stage_box(x - 0.28f, 0.74f, z - 0.02f, x - 0.20f, 1.10f, z + 0.12f, shirt, HS_MAT_FABRIC);           /* arms */
-        if (hand_up) stage_box(x + 0.20f, 1.06f, z - 0.02f, x + 0.28f, 1.62f, z + 0.10f, shirt, HS_MAT_FABRIC);
-        else stage_box(x + 0.20f, 0.74f, z - 0.02f, x + 0.28f, 1.10f, z + 0.12f, shirt, HS_MAT_FABRIC);
-        if (hand_up) stage_box(x + 0.20f, 1.62f, z - 0.02f, x + 0.28f, 1.72f, z + 0.08f, skin, HS_MAT_MATTE);
-        else stage_box(x - 0.12f, 0.62f, z - 0.28f, x + 0.08f, 0.65f, z - 0.12f, 0xF0F0E8, HS_MAT_MATTE);  /* a notepad */
-        stage_box(x - 0.05f, 1.14f, z + 0.02f, x + 0.05f, 1.20f, z + 0.12f, skin, HS_MAT_MATTE);             /* neck */
-        stage_box(x - 0.10f, 1.20f, z - 0.04f, x + 0.10f, 1.44f, z + 0.16f, skin, HS_MAT_MATTE);             /* head */
-        stage_box(x - 0.11f, 1.38f, z - 0.02f, x + 0.11f, 1.47f, z + 0.17f, hair, HS_MAT_FABRIC);
+        stage_box(x - 0.24f, 0.42f, z - 0.20f, x + 0.24f, 0.47f, z + 0.24f, 0x1C1C22, HS_MAT_FABRIC);        /* the chair */
+        stage_box(x - 0.24f, 0.47f, z + 0.20f, x + 0.24f, 0.98f, z + 0.25f, 0x1C1C22, HS_MAT_FABRIC);
+        if (!shirt && !pants) return -1;                                                                        /* an empty chair */
+        part(0, pants, x, 0.56f, z - 0.02f, 0.36f, 0.18f, 0.30f, 0);                                            /* hips */
+        part(1, pants, x - 0.09f, 0.55f, z - 0.20f, 0.15f, 0.44f, 0.15f, 1);                                    /* thighs */
+        part(1, pants, x + 0.09f, 0.55f, z - 0.20f, 0.15f, 0.44f, 0.15f, 1);
+        part(1, pants, x - 0.09f, 0.27f, z - 0.39f, 0.12f, 0.52f, 0.12f, 0);                                    /* shins */
+        part(1, pants, x + 0.09f, 0.27f, z - 0.39f, 0.12f, 0.52f, 0.12f, 0);
+        first = s_stage.nmesh;
+        part(1, shirt, x, 0.88f, z + 0.03f, 0.36f, 0.58f, 0.24f, 0);                                            /* torso */
+        part(0, shirt, x, 1.07f, z + 0.03f, 0.46f, 0.16f, 0.26f, 0);                                            /* shoulders */
+        part(1, shirt, x - 0.24f, 0.92f, z + 0.03f, 0.10f, 0.34f, 0.10f, 0);                                    /* arms */
+        if (hand_up) {
+            part(1, shirt, x + 0.24f, 1.30f, z + 0.01f, 0.10f, 0.50f, 0.10f, 0);
+            part(0, skin, x + 0.24f, 1.59f, z + 0.0f, 0.09f, 0.11f, 0.08f, 0);
+        } else {
+            part(1, shirt, x + 0.24f, 0.92f, z + 0.03f, 0.10f, 0.34f, 0.10f, 0);
+            part(0, skin, x, 0.66f, z - 0.24f, 0.24f, 0.07f, 0.10f, 0);                                         /* hands on the lap */
+        }
+        part(0, skin, x, 1.31f, z + 0.02f, 0.20f, 0.25f, 0.22f, 0);                                             /* head */
+        part(0, hair, x, 1.38f, z + 0.05f, 0.21f, 0.17f, 0.22f, 0);
         return first;
     }
-    /* standing behind the podium: the legs are hidden by it */
-    stage_box(x - 0.18f, 0.25f, z - 0.10f, x + 0.18f, 1.02f, z + 0.10f, pants, HS_MAT_FABRIC);
-    first = s_stage.nbox;
-    stage_box(x - 0.24f, 1.00f, z - 0.12f, x + 0.24f, 1.56f, z + 0.12f, shirt, HS_MAT_FABRIC);               /* jersey */
-    stage_box(x - 0.36f, 1.42f, z - 0.14f, x + 0.36f, 1.62f, z + 0.14f, shirt, HS_MAT_FABRIC);               /* shoulders */
-    stage_box(x - 0.36f, 1.50f, z + 0.06f, x + 0.36f, 1.54f, z + 0.145f, pants, HS_MAT_MATTE);               /* a stripe */
-    stage_box(x - 0.40f, 1.05f, z - 0.08f, x - 0.30f, 1.45f, z + 0.10f, shirt, HS_MAT_FABRIC);               /* arms */
-    stage_box(x + 0.30f, 1.05f, z - 0.08f, x + 0.40f, 1.45f, z + 0.10f, shirt, HS_MAT_FABRIC);
-    stage_box(x - 0.06f, 1.60f, z - 0.05f, x + 0.06f, 1.68f, z + 0.07f, skin, HS_MAT_MATTE);                 /* neck */
-    stage_box(x - 0.11f, 1.66f, z - 0.10f, x + 0.11f, 1.93f, z + 0.12f, skin, HS_MAT_MATTE);                 /* head */
-    stage_box(x - 0.115f, 1.86f, z - 0.11f, x + 0.115f, 1.96f, z + 0.10f, hair, HS_MAT_FABRIC);
-    stage_box(x - 0.065f, 1.80f, z + 0.12f, x - 0.025f, 1.825f, z + 0.13f, 0x101010, HS_MAT_MATTE);      /* eyes */
-    stage_box(x + 0.025f, 1.80f, z + 0.12f, x + 0.065f, 1.825f, z + 0.13f, 0x101010, HS_MAT_MATTE);
-    stage_box(x - 0.07f, 1.84f, z + 0.12f, x - 0.02f, 1.85f, z + 0.13f, hair, HS_MAT_MATTE);             /* brows */
-    stage_box(x + 0.02f, 1.84f, z + 0.12f, x + 0.07f, 1.85f, z + 0.13f, hair, HS_MAT_MATTE);
-    stage_box(x - 0.007f, 1.75f, z + 0.12f, x + 0.007f, 1.79f, z + 0.14f, shade(skin | 0xFF000000u, 0.85f) & 0xFFFFFF, HS_MAT_MATTE);   /* nose */
-    stage_box(x - 0.04f, 1.71f, z + 0.12f, x + 0.04f, 1.72f, z + 0.13f, 0x5A2A2A, HS_MAT_MATTE);         /* mouth */
+    /* standing behind the podium (legs hidden by it) */
+    part(1, pants, x, 0.70f, z, 0.40f, 0.80f, 0.26f, 0);
+    first = s_stage.nmesh;
+    part(1, shirt, x, 1.24f, z, 0.46f, 0.66f, 0.30f, 0);                                                        /* jersey */
+    part(0, shirt, x, 1.50f, z, 0.70f, 0.24f, 0.36f, 0);                                                        /* shoulder pads */
+    part(1, shirt, x - 0.35f, 1.28f, z, 0.14f, 0.40f, 0.14f, 0);                                                /* sleeves */
+    part(1, shirt, x + 0.35f, 1.28f, z, 0.14f, 0.40f, 0.14f, 0);
+    part(1, pants, x - 0.35f, 1.13f, z, 0.145f, 0.05f, 0.145f, 0);                                              /* sleeve stripes */
+    part(1, pants, x + 0.35f, 1.13f, z, 0.145f, 0.05f, 0.145f, 0);
+    part(1, skin, x - 0.30f, 1.16f, z + 0.18f, 0.10f, 0.40f, 0.10f, 1);                                         /* forearms to the podium */
+    part(1, skin, x + 0.30f, 1.16f, z + 0.18f, 0.10f, 0.40f, 0.10f, 1);
+    part(1, skin, x, 1.66f, z, 0.13f, 0.16f, 0.13f, 0);                                                         /* neck */
+    part(0, skin, x, 1.83f, z + 0.01f, 0.21f, 0.27f, 0.23f, 0);                                                 /* head */
+    part(0, hair, x, 1.90f, z - 0.02f, 0.22f, 0.16f, 0.23f, 0);
+    part(0, 0x101010, x - 0.045f, 1.85f, z + 0.115f, 0.035f, 0.022f, 0.012f, 0);                                /* eyes */
+    part(0, 0x101010, x + 0.045f, 1.85f, z + 0.115f, 0.035f, 0.022f, 0.012f, 0);
+    part(0, 0x5A2A2A, x, 1.745f, z + 0.11f, 0.06f, 0.014f, 0.012f, 0);                                          /* mouth */
     return first;
 }
 
@@ -1446,8 +1514,18 @@ static void stage_build(int kind)
             stage_box(x - 0.008f, 1.36f, 1.55f, x + 0.008f, 1.62f, 1.57f, 0x101010, HS_MAT_MATTE);
             stage_box(x - 0.025f, 1.60f, 1.50f, x + 0.025f, 1.65f, 1.60f, 0x202020, HS_MAT_FABRIC);
         }
-        s_body0 = person(5.0f, 1.20f, 0, 0, pri & 0xFFFFFF, sec & 0xFFFFFF, 0xB07A54, 0x101010);
-        s_body1 = s_stage.nbox;
+        {   /* the backdrop first: the people are mesh instances too */
+            int m = backdrop_mesh(pri, sec);
+            if (m >= 0) {
+                XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
+                memset(in, 0, sizeof *in);
+                in->mesh = m; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
+            }
+        }
+        if (!getenv("NFL2K5_MC_HOME_PODIUM_MODEL")) {          /* the stand-in until the real model draws safely */
+            s_body0 = person(5.0f, 1.20f, 0, 0, pri & 0xFFFFFF, sec & 0xFFFFFF, 0xB07A54, 0x101010);
+            s_body1 = s_stage.nmesh;
+        } else s_body0 = s_body1 = -1;                            /* tests: the player's own model (press_player_draw) */
         /* the side table on the stage: cloth in the team's colour, two bottles */
         stage_box(6.6f, 0.25f, 1.0f, 8.6f, 0.98f, 1.7f, pri & 0xFFFFFF, HS_MAT_FABRIC);
         stage_box(6.6f, 0.98f, 1.0f, 8.6f, 1.02f, 1.7f, 0xE8E8E8, HS_MAT_FABRIC);
@@ -1458,7 +1536,7 @@ static void stage_build(int kind)
             for (c = 0; c < 6; c++) {
                 float x = 2.25f + 1.1f * (float)c, z = 4.0f + 1.25f * (float)r;
                 int taken = ((r * 7 + c * 5) % 4) != 0, asking = r == 1 && c == 1 + (s_w.reporter % 4);
-                if (!taken && !asking) { int b0 = s_stage.nbox; person(x, z, 1, 0, 0, 0, 0, 0); s_stage.nbox = b0 + 2; continue; }  /* an empty chair */
+                if (!taken && !asking) { person(x, z, 1, 0, 0, 0, 0, 0); continue; }  /* an empty chair */
                 person(x, z, 1, asking, k_shirt[(n + r) % 6], 0x2A2A30, k_skin[(n * 3 + c) % 4], k_hair[(n + 2 * r) % 4]);
                 n++;
             }
@@ -1485,16 +1563,9 @@ static void stage_build(int kind)
         { XboxHostLight l = { { 5.0f, 2.6f, 6.0f }, { 0.6f, 0.6f, 0.65f }, 6.0f }; s_stage.light[3] = l; }
         s_stage.nlight = 4;
         s_stage.room[0] = 0; s_stage.room[1] = 0; s_stage.room[2] = 10; s_stage.room[3] = 8; s_stage.ceiling = 3.6f;
-        {
-            int m = backdrop_mesh(pri, sec);
-            if (m >= 0) {
-                XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
-                memset(in, 0, sizeof *in);
-                in->mesh = m; in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
-            }
-        }
         s_stage.fov_y = 50.0f;
-        fprintf(stderr, "[MCHOME] press room: %d boxes (of %d), %d reporters\n", s_stage.nbox, XBOX_HOSTSCENE_BOXES, n);
+        fprintf(stderr, "[MCHOME] press room: %d boxes (of %d), %d meshes (of %d), %d reporters\n", s_stage.nbox, XBOX_HOSTSCENE_BOXES,
+                s_stage.nmesh, XBOX_HOSTSCENE_MESHES, n);
     } else if (kind == STG_SIDELINE) {
         /* the sideline after the game: turf with yard lines, the wall, the stands, the lights */
         s_stage.sky[0] = 0.25f; s_stage.sky[1] = 0.3f; s_stage.sky[2] = 0.42f;
@@ -1524,6 +1595,98 @@ static void stage_build(int kind)
 }
 
 /* the scene to draw instead of the home, or NULL */
+/* The MyPlayer at the podium is the game's own player model, drawn by the game's own code the way
+ * its Edit Player page draws its preview (sub_00343EE0): a model for the record from sub_00091800,
+ * then sub_00343220 (pose from the idle animation object 0xA52888, a world matrix at the origin,
+ * sub_00093800 / sub_00093850 draw it) and the batch flushes 000913B0 / 000916F0 / 001C3600.
+ * Instead of the page's own camera (0xCB8860) ours is set: the stage camera moved into the
+ * model's space -- inches (the page's camera table 0x555D30 adds the record's height in inches),
+ * y up, the model standing at the origin facing +z, here the spot behind the podium. The room
+ * shares its depth with the game (zmap), so the podium hides the legs. */
+#define PODIUM_X 5.0f
+#define PODIUM_Y 0.25f
+#define PODIUM_Z 1.15f
+#define MODEL_UNITS 39.37f                                /* inches a metre */
+static uint32_t s_req;                                    /* the model request (0x20 bytes, guest) */
+/* The front end's player renderer is only up on the Edit Player pages: their create action
+ * (0x56F5D0 -> sub_00346B90: the record's team and uniform, then sub_00091900 starts the renderer)
+ * and destroy action (0x56F618 -> sub_00346140) are run here for the press conference. */
+static int s_model_on;
+#define MAIN_FSM_EARLY 0x00A84B18u
+static void podium_model_start(uint32_t rec)
+{
+    uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
+    if (s_model_on) return;
+    MEM32(0x00CB8B14u) = rec;
+    MEM32(0x00CB8820u) = 1;
+    gcall(sub_00346B90, MAIN_FSM_EARLY, 0);
+    s_model_on = 1;
+    g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+    fprintf(stderr, "[MCHOME] podium: the front end's player renderer started for record %08X ([B65270] %08X, [B65274] %08X)\n", rec,
+            MEM32(0x00B65270u), MEM32(0x00B65274u));
+}
+static void podium_model_stop(void)
+{
+    uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
+    if (!s_model_on) return;
+    gcall(sub_00346140, MAIN_FSM_EARLY, 0);
+    s_model_on = 0;
+    g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+    fprintf(stderr, "[MCHOME] podium: the player renderer stopped\n");
+}
+static void press_model_camera(int activate)
+{
+    int i;
+    float e[3], a[3];
+    for (i = 0; i < 3; i++) {
+        static const float P[3] = { PODIUM_X, PODIUM_Y, PODIUM_Z };
+        e[i] = (s_stage.eye[i] - P[i]) * MODEL_UNITS;
+        a[i] = (s_stage.at[i] - P[i]) * MODEL_UNITS;
+    }
+    for (i = 0; i < 3; i++) { MEMF(s_h.eye + (uint32_t)i * 4u) = e[i]; MEMF(s_h.at + (uint32_t)i * 4u) = a[i]; }
+    MEMF(s_h.eye + 12u) = 1.0f; MEMF(s_h.at + 12u) = 1.0f;
+    PUSH32(g_esp, s_h.at);
+    gcall(sub_0002BDF0, s_h.camobj, s_h.eye);
+    gcall(sub_0002B860, s_h.camobj, (uint32_t)(int)(s_stage.fov_y * 182.04445f));
+    if (activate) gcall(sub_0002AC80, s_h.camobj, 0);
+    if (MEMF(s_h.camobj + 44u) == -1.0f) {                /* the room writes the game's depth: same camera */
+        s_stage.zmap[0] = -MEMF(s_h.camobj + 40u);
+        s_stage.zmap[1] = MEMF(s_h.camobj + 56u);
+        s_stage.zmap[2] = MODEL_UNITS;
+        s_stage.zmap[3] = 1.0f;
+    }
+    /* the room's own coordinates are metres around the stage: the depth mapping measures distance
+     * from the eye, which is the same in both spaces once scaled, so the stage keeps its own camera */
+}
+
+static void press_player_draw(void)
+{
+    uint32_t rec = me_rec(), model, keep[3], ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp;
+    static int told;
+    if (!rec || s_w.panel != P_PRESSER || !getenv("NFL2K5_MC_HOME_PODIUM_MODEL")) return;   /* experimental (see above) */
+    if (!s_req) { s_req = h_alloc(0x20u, 16); if (!s_req) return; }
+    podium_model_start(rec);
+    if (MEM32(0x00CB8820u)) { MEM32(0x00CB8820u) = 0; gcall(sub_00091320, 0, 0); }     /* as the page: a fresh list */
+    press_model_camera(1);
+    { uint32_t k; for (k = 0; k < 0x20u; k += 4) MEM32(s_req + k) = 0; }
+    MEM32(s_req + 0x00u) = rec;
+    MEM32(s_req + 0x10u) = 0x05000000u | (MEM32(0x00CB8BB0u) << 27);
+    MEM32(s_req + 0x14u) = 0;
+    model = gcall(sub_00091800, s_req, 0);
+    if (told < 3 || (!model && told < 6)) { told++; fprintf(stderr, "[MCHOME] podium: the player's model for record %08X: %08X\n", rec, model); }
+    if (model) {
+        keep[0] = MEM32(0x00CB8828u); keep[1] = MEM32(0x00CB882Cu); keep[2] = MEM32(0x00CB8B14u);
+        MEM32(0x00CB8828u) = 0x00A52888u; MEM32(0x00CB882Cu) = 0; MEM32(0x00CB8B14u) = rec;
+        g_esi = model;
+        gcall(sub_00343220, 0, 0);
+        gcall(sub_000913B0, 0, 0);
+        gcall(sub_000916F0, 0, 0);
+        gcall(sub_001C3600, 0, 0);
+        MEM32(0x00CB8828u) = keep[0]; MEM32(0x00CB882Cu) = keep[1]; MEM32(0x00CB8B14u) = keep[2];
+    }
+    g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+}
+
 /* The press conference's cuts, as a broadcast: wide to open and to close, the reporter while the
  * question is asked, the player at the podium while he answers; a slow sway so nothing is still,
  * and the player breathes. */
@@ -1561,8 +1724,8 @@ static void press_camera(void)
         static int based = -1;
         float dy = 0.008f * sinf(t * 1.7f);
         int i;
-        if (based != s_body0) { for (i = 0; i < 16 && s_body0 + i < s_body1; i++) { base[i][0] = s_stage.box[s_body0 + i].lo[1]; base[i][1] = s_stage.box[s_body0 + i].hi[1]; } based = s_body0; }
-        for (i = 0; i < 16 && s_body0 + i < s_body1; i++) { s_stage.box[s_body0 + i].lo[1] = base[i][0] + dy; s_stage.box[s_body0 + i].hi[1] = base[i][1] + dy; }
+        if (based != s_body0) { for (i = 0; i < 16 && s_body0 + i < s_body1; i++) base[i][0] = s_stage.mesh[s_body0 + i].m[13]; based = s_body0; }
+        for (i = 0; i < 16 && s_body0 >= 0 && s_body0 + i < s_body1; i++) s_stage.mesh[s_body0 + i].m[13] = base[i][0] + dy;
     }
 }
 
@@ -1574,11 +1737,14 @@ static const XboxHostScene *week_stage(void)
         if (built_reporter != s_w.reporter) { s_stage_kind = STG_NONE; built_reporter = s_w.reporter; }
         stage_build(STG_PRESS);
         press_camera();
+        if (getenv("NFL2K5_MC_HOME_PODIUM_MODEL") && me_rec()) press_model_camera(0);
     } else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
     else return NULL;
     s_stage.time = s_h.anim;
     return &s_stage;
 }
+
+static void week_stage_guest(void) { if (s_w.panel == P_PRESSER) press_player_draw(); }
 
 /* a stage point on the UI's 640 x 480 (as project_host, with the stage's camera) */
 static int stage_project(const float p[3], float *sx, float *sy)
@@ -1794,8 +1960,8 @@ static void panel_text(void)
                   : s_w.pg.won < 0 ? "Thanks for your time. Tough one today." : "Thanks for your time. Hard-fought tie.", 385.0f, qy, 0xFFFFFFFFu);
             tx("|CROSS| Continue", 385.0f, 430.0f, 0xFFC0C0C0u);
         } else if (s_w.phase == 0) {
-            snprintf(b, sizeof b, "%.*s", chars, a->q);
-            tx_wrap(b, 46, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
+            (void)chars;                                       /* the question whole: never part-drawn */
+            tx_wrap(a->q, 46, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
         } else if (s_w.phase == 1) {
             tx_wrap(a->q, 46, 385.0f, qy - 4.0f, 17.0f, 2, 0xFFC0C0C0u);
             for (i = 0; i < a->na; i++) tx(a->a[i], 390.0f, ay + 22.0f * (float)i, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);

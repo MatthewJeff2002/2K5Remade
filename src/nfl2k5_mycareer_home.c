@@ -909,6 +909,7 @@ static void camera_init(void)
  * downloaded assets. Metres, y up; the room spans x 0..7, z 0..9. */
 #include "xbox_hostscene.h"
 static const XboxHostScene *week_stage(void);   /* a press room or sideline instead of the home */
+static void week_stage_guest(void);
 
 static XboxHostScene s_room;
 static int s_hot_box[HOTS];                   /* the box each hotspot glows */
@@ -2185,6 +2186,7 @@ static void ev_draw(void)
         const char *xf = getenv("NFL2K5_MC_HOME_CRIBXF");
         host_draw_scene();
         if (!xf && !week_stage()) host_draw_items();
+        else if (week_stage()) week_stage_guest();       /* the game's own models in a stage (the podium) */
         /* Research (Crib furniture in the host room): the game draws the Crib scene with its
          * camera put where ours is. Crib units are centimetres; "sx sz ox oy oz" maps
          * crib = (s * host * 100) + o, so the Crib's own items can be lined up with our room. */
