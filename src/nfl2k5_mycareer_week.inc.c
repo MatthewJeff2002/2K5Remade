@@ -793,6 +793,7 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     p->valid = 1;
     fprintf(stderr, "[MCHOME] final whistle: week %d, %s %d - %d %s, MyPlayer group %s, stats %.0f %.0f %.0f %.0f %.0f %.0f\n",
             p->week, p->me, p->us, p->them, p->opp, k_group_name[p->group], p->v[0], p->v[1], p->v[2], p->v[3], p->v[4], p->v[5]);
+    rivals_final(side, p->won);
 }
 
 /* The final whistle in the pack's interpreted code (sub_000A2910 entry, ecx/edx the points):
@@ -937,6 +938,7 @@ static void presser_build(void)
         qa_add(a, "Every penny. And I'll prove it every Sunday.", -1, 0, 4, 3, 0),
         qa_add(a, "Money isn't why I play. Winning is.", 3, 4, 2, 0, 0),
         qa_add(a, "That's a question for the front office.", -1, -1, -2, 0, 0);
+    rivals_presser_add();                                /* a question about a rival from this game, if there is one */
     fprintf(stderr, "[MCHOME] press conference: %s (%s), %d questions\n", k_reporters[r][0], k_reporters[r][1], s_w.nqa);
 }
 
@@ -946,6 +948,7 @@ static void postgame_answer(int pick)
     int m;
     for (m = 0; m < METERS; m++) { s_w.delta[m] = a->d[pick][m]; s_w.sum[m] += a->d[pick][m]; meter_add(m, a->d[pick][m]); }
     if (a->bonus[pick]) { s_c.sp += a->bonus[pick]; s_c.sp_total += a->bonus[pick]; }
+    if (s_w.panel == P_PRESSER) rivals_presser_answered(s_w.qi, pick);
     career_save();
     call_line(2 + (s_w.panel == P_PRESSER), "answer", a->a[pick]);
     fprintf(stderr, "[MCHOME] %s answer \"%s\": coach %+d team %+d fans %+d happy %+d, bonus %d -> %d/%d/%d/%d\n",
@@ -1017,6 +1020,7 @@ static int film_build(void)
     opp = grid_team(oi);
     if (!opp) { fprintf(stderr, "[MCHOME] film: no next opponent from week %d\n", week); return 0; }
     team_label(opp, on, sizeof on);
+    rivals_film_question(oi);                            /* rivalry week: a question about the rival first */
     for (w = week - 1; w >= 0 && lw < 0; w--) {
         int s = grid_find(w, oi, &lhome, &lopp);
         if (s >= 0 && MEM8(GRID + ((uint32_t)w * 17u + (uint32_t)s) * 8u) == 3) { lw = w; lslot = s; }
@@ -1210,6 +1214,10 @@ static int panel_frame(uint32_t fsm)
             }
         }
         break; }
+    case P_RIVALS:
+    case P_TEXTS:
+        rivals_panel_frame(edge);
+        break;
     case P_FILM:
     case P_INTERVIEW:
     case P_PRESSER: {
@@ -1771,6 +1779,7 @@ static void panel_rects(void)
 {
     int m;
     if (!s_w.panel) return;
+    if (s_w.panel >= P_RIVALS) { rivals_panel_rects(); return; }
     if (s_w.panel == P_PRESSER && s_h.host) {
         /* the 3D press room is under this: a lower third for the question and the answers */
         rect(20.0f, 294.0f, 600.0f, 150.0f, 0xC8000000u);
@@ -1840,6 +1849,7 @@ static void panel_text(void)
     int i, n;
     s_w.wn = 0;
     if (!s_w.panel) return;
+    if (s_w.panel >= P_RIVALS) { rivals_panel_text(); return; }
     switch (s_w.panel) {
     case P_STATUS: {
         int g = my_group();

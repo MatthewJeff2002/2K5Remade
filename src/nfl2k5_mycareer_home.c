@@ -94,7 +94,9 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define ACT_STATUS    9u                   /* the computer: Career Status */
 #define ACT_UPGRADE   10u                  /* the mirror: Upgrade Attributes (points) */
 #define ACT_FAC       11u                  /* a Practice Facility row */
-#define ROWS          6
+#define ACT_RIVALS    12u                  /* the computer: the Rivals cards (nfl2k5_mycareer_rivals.inc.c) */
+#define ACT_TEXTS     13u                  /* the phone: Messages (rivalry headlines) */
+#define ROWS          7
 #define MH_MIRROR_LOOK  (MH_FN_BASE + 0xC00u)   /* Career Home actions of ours: the mirror's two pages */
 #define MH_MIRROR_ATTR  (MH_FN_BASE + 0xC08u)
 #define ATTR_PAGES    0x00344FE0u          /* sub_00344EB0's jump table: Player Attributes page by position */
@@ -116,16 +118,16 @@ static const char *const k_hot_what[HOTS] = { "Game day or the Practice Facility
 static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS][ROWS] = {
     { { 0 } },
     { { "Play Next Game", SD_ACT_NEXT, 0 }, { "Leave for the Practice Facility", ACT_FACILITY, 0 }, { 0 } },
-    { { "Career Status", ACT_STATUS, 0 }, { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 },
+    { { "Career Status", ACT_STATUS, 0 }, { "Rivals", ACT_RIVALS, 0 }, { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 },
       { "Buy", ACT_BUY, 0 }, { "Furniture Shop", ACT_SHOP, 0 } },
-    { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { 0 } },
+    { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { "Messages", ACT_TEXTS, 0 }, { 0 } },
     { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 }, { 0 } },
     { { "Open Practice", ACT_FAC, 0 }, { "Position Training", ACT_FAC, 0 }, { "Film Room", ACT_FAC, 0 }, { "Upgrade Attributes", ACT_FAC, 0 },
       { "Weight Room  (opening soon)", ACT_FAC, 0 } },
     { { 0 } },
 };
-#define PC_ROW_BANK 3
-#define PC_ROW_BUY  4
+#define PC_ROW_BANK 4
+#define PC_ROW_BUY  5
 
 typedef struct { float eye[3], at[3], fov, mark[3]; } Stop;
 /* Room space is the Crib's (cm, y up). mark = where the A glyph floats. A choice dollies
@@ -341,6 +343,22 @@ static int week_panel(void);              /* a week panel (status, drills, inter
 static int panel_frame(uint32_t fsm);
 static void panel_rects(void);
 static void panel_text(void);
+/* Rivals (nfl2k5_mycareer_rivals.inc.c, included after the week file) */
+#include "nfl2k5_rivals.h"
+#define P_RIVALS 40                          /* week panels of the rivals file */
+#define P_TEXTS  41
+static void rivals_final(int side, int my_result);
+static void rivals_on_home(void);
+static void rivals_presser_add(void);
+static void rivals_presser_answered(int qi, int pick);
+static void rivals_film_question(int team);
+static void rivals_panel_frame(uint32_t edge);
+static void rivals_panel_rects(void);
+static void rivals_panel_text(void);
+static void rivals_hub_rects(void);
+static void rivals_hub_text(void);
+static void rivals_door_label(void);
+static void rivals_install(void);
 
 static void ini_path(void)
 {
@@ -2225,7 +2243,7 @@ static void ev_draw(void)
         uint32_t ui = gcall(sub_00069180, 0, 0);
         gcall(sub_0002AC80, ui, 0);
         if (s_h.top == SCR_HUB) rect(0.0f, 392.0f, 640.0f, 60.0f, 0xA0000000u);
-        if (s_h.top == SCR_HUB && !s_h.shop && !week_panel()) { rect(0.0f, 22.0f, 320.0f, 28.0f, 0x90000000u); rect(320.0f, 22.0f, 40.0f, 28.0f, 0x48000000u); }
+        if (s_h.top == SCR_HUB && !s_h.shop && !week_panel()) { rect(0.0f, 22.0f, 320.0f, 28.0f, 0x90000000u); rect(320.0f, 22.0f, 40.0f, 28.0f, 0x48000000u); rivals_hub_rects(); }
         if (s_h.top == SCR_HUB && s_h.shop) rect(40.0f, 40.0f, 560.0f, 360.0f, 0xC8101014u);
         if (s_h.top == SCR_HUB && week_panel() && !s_h.leaving) panel_rects();
         if (s_h.top == SCR_CALL) {
@@ -2250,6 +2268,7 @@ static void ev_draw(void)
         hub_title(b, sizeof b);
         h_put(s_h.title, b);
         text(s_h.title, 0, 150.0f, 36.0f, 0xFFFFFFFFu);
+        rivals_hub_text();
         if (s_h.host && s_free.on && s_h.free_target < 0 && !s_h.leaving) {
             text_s(11, "Walk around", 160.0f, 398.0f, 0xFFFFD040u);
             text_s(12, "Face something to use it", 160.0f, 422.0f, 0xFFFFFFFFu);
@@ -2583,6 +2602,7 @@ static void buy(void)
 }
 
 #include "nfl2k5_mycareer_week.inc.c"
+#include "nfl2k5_mycareer_rivals.inc.c"
 
 static void mh_event(int scr, int msg, uint32_t fsm)
 {
@@ -2604,6 +2624,7 @@ static void mh_event(int scr, int msg, uint32_t fsm)
         int i;
         if (scr != SCR_HUB && scr != SCR_CALL) gcall(sub_0014FCD0, fsm, 0);
         if (scr == SCR_PC) lists_refresh();
+        if (scr == SCR_DOOR) rivals_door_label();
         s_h.shown = s_h.loaded;
         s_h.top = scr;
         for (i = 0; i < 4; i++) s_h.pad_prev[i] = MEM32(PAD_WORDS + (uint32_t)i * 0x244u);
@@ -2686,10 +2707,10 @@ static void mh_fn(void)
             else if (act == ACT_AGENT || act == ACT_COACH) { sound(SND_SELECT); call_open(fsm, act == ACT_COACH); }
             else if (act == ACT_FACILITY) { sound(SND_SELECT); gcall(sub_0006E390, fsm, s_h.header[SCR_FAC]); }
             else if (act == ACT_FAC) facility_action(fsm, row);
-            else if (act == ACT_STATUS || act == ACT_UPGRADE) {
+            else if (act == ACT_STATUS || act == ACT_UPGRADE || act == ACT_RIVALS || act == ACT_TEXTS) {
                 sound(SND_SELECT);
                 gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]);       /* back to the room, the panel over it */
-                panel_open(act == ACT_STATUS ? P_STATUS : P_UPGRADE);
+                panel_open(act == ACT_STATUS ? P_STATUS : act == ACT_UPGRADE ? P_UPGRADE : act == ACT_RIVALS ? P_RIVALS : P_TEXTS);
             }
             else if (act == ACT_APPEAR || act == ACT_ATTR) { sound(SND_SELECT); leave(act == ACT_ATTR ? MH_MIRROR_ATTR : MH_MIRROR_LOOK); }
             else { sound(SND_SELECT); leave(act); }
@@ -2740,7 +2761,7 @@ static uint32_t ih_handler(void)
     if (s_h.manual) return 0;
     {
         uint32_t rec = MEM32(SD_PLAYER);
-        if (rec >= 0x10000u && rec < 0xF0000000u) { career_load(rec); career_pay(rec); }
+        if (rec >= 0x10000u && rec < 0xF0000000u) { career_load(rec); career_pay(rec); rivals_on_home(); }
     }
     fprintf(stderr, "[MCHOME] Career Home on top: pushing the home (%s)\n", k_tier_name[s_c.tier]);
     if (s_h.host && s_built_tier != s_c.tier) s_room_rebuild = 1;          /* a new home since the last build */
@@ -2840,6 +2861,7 @@ void nfl2k5_mc_home_install(void)
     s_h.w_prompt_menu = h_wstr("|CROSS| Select");
     for (i = 0; i < 16; i++) s_h.wstr[i] = h_buf("");
     for (i = 0; i < (int)(sizeof s_w.w / sizeof s_w.w[0]); i++) s_w.w[i] = h_buf("");
+    rivals_install();
     for (i = 0; i < HOTS; i++) { s_h.w_name[i] = h_wstr(k_hot_name[i]); s_h.w_what[i] = h_wstr(k_hot_what[i]); }
     for (i = 0; i < SCREENS; i++) s_h.header[i] = h_alloc(MH_ROW, 4);
     /* The hub and the call screen: the Crib's events-only handler, no rows, no layout. */
@@ -2851,7 +2873,7 @@ void nfl2k5_mc_home_install(void)
         int n = 0, k;
         uint32_t rows;
         while (n < ROWS && k_rows[i][n].label) n++;
-        if (i == SCR_PC && !s_h.host && n > 5) n = 5;        /* no Furniture Shop without the host-drawn room */
+        if (i == SCR_PC && !s_h.host && n > 6) n = 6;        /* no Furniture Shop without the host-drawn room */
         rows = h_alloc(MH_ROW * (uint32_t)(n + 1), 4);
         for (r = 0; r < 0x2Cu; r += 4) MEM32(s_h.header[i] + r) = MEM32(FEATURES + r);
         MEM32(s_h.header[i] + 0x00) = h_wstr(title_of[i] < 0 ? "Practice Facility" : k_hot_name[title_of[i]]);
