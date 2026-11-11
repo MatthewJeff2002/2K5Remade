@@ -471,6 +471,7 @@ static void rivals_on_home(void)
             snprintf(r->team_name, sizeof r->team_name, "%s", tn);
         }
     }
+    rv_rank(&s_rv);                                       /* who is a rival now, before the tag is decided */
     /* the next game */
     s_rvt.team = s_rvt.rival = -1;
     for (w = week; w < 21 && oi < 0; w++) {
