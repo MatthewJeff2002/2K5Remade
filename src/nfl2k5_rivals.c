@@ -228,9 +228,11 @@ void rv_decay(RvState *s, int sw)
 {
     int w = weeks_between(s->last_sw, sw), i;
     if (sw < s->last_sw) {
-        /* the week went back: a new season (the year field may not move). An off-season of cooling,
-         * and the weeks counted last season are free again. */
-        w = 8;
+        /* the week went back: the preseason ended (SOFTDRINK MyCareer numbers the regular season's
+         * weeks from 0 again; the preseason is at most four weeks), or a new season began (the year
+         * field may not move): an off-season of cooling. Either way the weeks counted before are
+         * free again. */
+        w = s->last_sw % 100 <= 4 ? 1 : 8;
         s->ndone = 0;
         s->nsnap = 0; s->snap_sw = 0; s->snap_team = -1;
         s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1;
