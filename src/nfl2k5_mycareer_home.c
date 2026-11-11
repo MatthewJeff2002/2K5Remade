@@ -2899,6 +2899,7 @@ void nfl2k5_mc_home_install(void)
     if (!s_h.mirror_equip_real) { fprintf(stderr, "[MCHOME] off: out of guest memory (%u bytes)\n", s_h.used); return; }
     s_h.on = 1;
     recomp_interp_add_hook(SD_HANDLER, 0, ih_handler);
+    if (recomp_interp_dirty(0x000A2910u)) recomp_interp_add_hook(0x000A2910u, 0, ih_game_final);   /* the final whistle */
     fprintf(stderr, "[MCHOME] on: SOFTDRINK Career Home found, home screen %08X (%u bytes), save file %s\n",
             s_h.header[SCR_HUB], s_h.used, s_ini);
 }

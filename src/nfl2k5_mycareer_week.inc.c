@@ -549,6 +549,7 @@ int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns)
 }
 
 static void drill_settings(uint32_t fsm, uint32_t desc);
+void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points);
 #define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
 void nfl2k5_mc_home_service(void)
 {
@@ -565,6 +566,16 @@ void nfl2k5_mc_home_service(void)
     }
     drill_service();
     play_log_service();
+    {   /* the final whistle: the match flow entering game over (0x0A), scores still on the board
+         * (the score objects at [0xE5FC20 + 8] home / [0xE5FC60 + 8] away, as the sandbox reads them) */
+        static uint32_t prev;
+        uint32_t flow = MEM32(FLOWS);
+        if (flow == 0x0Au && prev != 0x0Au && prev != 0 && MEM32(0x00E5FF80u) >= 4u) {
+            uint32_t hs = MEM32(0x00E5FC20u + 8u), as = MEM32(0x00E5FC60u + 8u);
+            if (hs >= 0x10000u && hs < 0x04000000u && as >= 0x10000u && as < 0x04000000u) nfl2k5_mc_home_game_final(MEM32(hs), MEM32(as));
+        }
+        prev = flow;
+    }
 }
 
 static void drill_start(uint32_t fsm, int d)
@@ -591,7 +602,10 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     uint32_t rec, opp_t, my_t;
     int side;
     PostGame *p = &s_w.pg;
+    static DWORD last;
     if (!s_h.on) return;
+    if (last && GetTickCount() - last < 5000u) return;     /* the Eras path and our own hook may both report it */
+    last = GetTickCount();
     rec = me_rec();
     if (!rec || MEM32(0x00E5FF80u) < 4u) return;           /* practice modes 0..3 */
     side = -1;
@@ -616,6 +630,10 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     fprintf(stderr, "[MCHOME] final whistle: week %d, %s %d - %d %s, MyPlayer group %s, stats %.0f %.0f %.0f %.0f %.0f %.0f\n",
             p->week, p->me, p->us, p->them, p->opp, k_group_name[p->group], p->v[0], p->v[1], p->v[2], p->v[3], p->v[4], p->v[5]);
 }
+
+/* The final whistle in the pack's interpreted code (sub_000A2910 entry, ecx/edx the points):
+ * our own hook, so builds without the Eras module report it too. */
+static uint32_t ih_game_final(void) { nfl2k5_mc_home_game_final(g_ecx, g_edx); return 0; }
 
 /* ---- the sideline interview and the press conference --------------------------------------- */
 static void qa_set(QA *q, const char *question)
