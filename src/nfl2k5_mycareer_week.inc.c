@@ -550,14 +550,16 @@ static void play_to_slots(int group, int kind, int yards, int td, int mine, doub
 }
 
 /* The play result object ([0xE602D4], 0x00B28260 after match setup), read in practice (measured
- * 2026-11-11, t103): +0x58 the yards to go as a float in field units (91.44 a yard: 914.4 before a
- * 10-yard down, -45.45 after a 10.5-yard gain), +0xAC the catch target's record while the ball
- * is in the air and caught (cleared at the whistle). The carrier actor ([[0xE602EC]+0x1A4]) holds
+ * 2026-11-11, t103/t106): +0x28 the ball's spot along the field (field units, 91.44 a yard: 1828.8
+ * at the snap, 1428.4 after a 4.4-yard gain toward the line to gain), +0x58 the yards to go (it
+ * only moves on a first down), +0xAC the catch target's record while the ball is in the air and
+ * caught (cleared at the whistle). The carrier actor ([[0xE602EC]+0x1A4]) holds
  * the passer or runner during the play and is cleared at the whistle too. */
 #define PLAY_RESULT 0x00E602D4u
 static uint32_t s_whistle_carrier;              /* the last record the ball was with during the play */
 static uint32_t s_play_target;                  /* the last catch target during the play */
-static float s_togo0, s_togo1;                  /* yards to go (field units) at the snap and at the whistle */
+static float s_togo0, s_togo1;                  /* the ball's spot (field units) at the snap and at the whistle */
+static float s_dir;                             /* +1 / -1: the way the offence goes (toward the line to gain) */
 static int s_togo_set;
 static uint32_t carrier_record(void)
 {
@@ -595,9 +597,13 @@ static void drill_service(void)
         if (c) s_whistle_carrier = c;
         if (res >= 0x10000u && res < 0x04000000u) {
             uint32_t tg = MEM32(res + 0xACu);
-            float togo = MEMF(res + 0x58u);
+            float togo = MEMF(res + 0x28u);
             if (tg >= 0x10000u && tg < 0x04000000u) s_play_target = tg;
-            if (flow == 14 && !s_togo_set && togo != 0.0f && togo > -20000.0f && togo < 20000.0f) { s_togo0 = togo; s_togo_set = 1; }
+            if (flow == 14 && !s_togo_set && togo != 0.0f && togo > -20000.0f && togo < 20000.0f) {
+                uint32_t ds = MEM32(0x00E602ECu);
+                s_togo0 = togo; s_togo_set = 1;
+                s_dir = ds >= 0x10000u && ds < 0x04000000u && MEMF(ds + 0x28u) < MEMF(ds + 0x18u) ? -1.0f : 1.0f;
+            }
             if (flow != 14 && s_togo_set >= 1 && togo > -20000.0f && togo < 20000.0f) { s_togo1 = togo; s_togo_set = 2; }
         }
     }
@@ -618,7 +624,7 @@ static void drill_service(void)
                 uint32_t who = kind == PK_COMP ? s_play_target : s_whistle_carrier;
                 int mine = who && same_player(who, s_w.rec);
                 double pv[NSEL];
-                if (!yards && s_togo_set == 2) yards = (int)floorf((s_togo0 - s_togo1) / 91.44f + 0.5f);   /* the line names no yards */
+                if (!yards && s_togo_set == 2) yards = (int)floorf((s_togo1 - s_togo0) * s_dir / 91.44f + 0.5f);   /* the line names no yards */
                 if (kind == PK_INC || kind == PK_INT) yards = 0;
                 play_to_slots(d->group, kind, yards, td, mine, pv);
                 for (k = 0; k < NSEL; k++) now[k] = s_w.snap0[k] + pv[k];
