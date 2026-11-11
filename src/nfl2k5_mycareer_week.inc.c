@@ -714,7 +714,9 @@ void nfl2k5_mc_home_service(void)
         uint32_t flow = MEM32(FLOWS);
         if (flow == 0x0Au && prev != 0x0Au && prev != 0 && MEM32(0x00E5FF80u) >= 4u) {
             uint32_t hs = MEM32(0x00E5FC20u + 8u), as = MEM32(0x00E5FC60u + 8u);
-            if (hs >= 0x10000u && hs < 0x04000000u && as >= 0x10000u && as < 0x04000000u) nfl2k5_mc_home_game_final(MEM32(hs), MEM32(as));
+            /* a tie after four quarters goes to overtime (the flow passes game over on the way) */
+            if (hs >= 0x10000u && hs < 0x04000000u && as >= 0x10000u && as < 0x04000000u && (MEM32(hs) != MEM32(as) || MEM32(0x00E602C4u) >= 5u))
+                nfl2k5_mc_home_game_final(MEM32(hs), MEM32(as));
         }
         prev = flow;
     }
