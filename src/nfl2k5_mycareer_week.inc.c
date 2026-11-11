@@ -692,6 +692,7 @@ int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns)
 
 static void drill_settings(uint32_t fsm, uint32_t desc);
 void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points);
+static void panel_open(int p);
 #define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
 void nfl2k5_mc_home_service(void)
 {
@@ -708,6 +709,23 @@ void nfl2k5_mc_home_service(void)
     }
     drill_service();
     play_log_service();
+    {   /* tests only: NFL2K5_MC_HOME_TEST_PRESSER=<file>: when the file appears (the home on top, no panel),
+         * it is removed and the press conference opens with a sample game */
+        static DWORD next;
+        const char *f = getenv("NFL2K5_MC_HOME_TEST_PRESSER");
+        if (f && GetTickCount() >= next && s_h.top == SCR_HUB && s_h.shown && !s_w.panel && me_rec()) {
+            next = GetTickCount() + 500u;
+            if (GetFileAttributesA(f) != INVALID_FILE_ATTRIBUTES) {
+                DeleteFileA(f);
+                memset(&s_w.pg, 0, sizeof s_w.pg);
+                s_w.pg.valid = 1; s_w.pg.rec = me_rec(); s_w.pg.week = -5; s_w.pg.group = my_group();
+                s_w.pg.us = 24; s_w.pg.them = 17; s_w.pg.won = 1;
+                s_w.pg.v[0] = 18; s_w.pg.v[1] = 27; s_w.pg.v[2] = 241; s_w.pg.v[3] = 2; s_w.pg.v[4] = 1; s_w.pg.v[5] = 41;
+                snprintf(s_w.pg.opp, sizeof s_w.pg.opp, "Sample Opponents"); snprintf(s_w.pg.me, sizeof s_w.pg.me, "Home");
+                panel_open(P_PRESSER);
+            }
+        }
+    }
     {   /* the final whistle: the match flow entering game over (0x0A), scores still on the board
          * (the score objects at [0xE5FC20 + 8] home / [0xE5FC60 + 8] away, as the sandbox reads them) */
         static uint32_t prev;
@@ -1206,7 +1224,7 @@ static int panel_frame(uint32_t fsm)
             break;
         }
         if (s_w.phase == 0) {                                /* the question types in */
-            if (s_w.t > (s_w.panel == P_PRESSER ? (float)strlen(a->q) / 45.0f + 1.4f + (s_w.qi == 0 ? 2.0f : 0.0f) : 0.8f) || (edge & BTN_A)) {
+            if (s_w.t > (s_w.panel == P_PRESSER ? (float)strlen(a->q) / 45.0f + 1.4f + (s_w.qi == 0 ? 3.5f : 0.0f) : 0.8f) || (edge & BTN_A)) {
                 s_w.phase = 1; s_w.t = 0.0f; s_w.pick = 0;
                 call_line(s_w.panel == P_FILM ? 4 : 2 + (s_w.panel == P_PRESSER), "question", a->q);
                 edge &= ~BTN_A;
@@ -1379,6 +1397,12 @@ static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uin
     stage_box(x - 0.06f, 1.60f, z - 0.05f, x + 0.06f, 1.68f, z + 0.07f, skin, HS_MAT_MATTE);                 /* neck */
     stage_box(x - 0.11f, 1.66f, z - 0.10f, x + 0.11f, 1.93f, z + 0.12f, skin, HS_MAT_MATTE);                 /* head */
     stage_box(x - 0.115f, 1.86f, z - 0.11f, x + 0.115f, 1.96f, z + 0.10f, hair, HS_MAT_FABRIC);
+    stage_box(x - 0.065f, 1.80f, z + 0.12f, x - 0.025f, 1.825f, z + 0.13f, 0x101010, HS_MAT_MATTE);      /* eyes */
+    stage_box(x + 0.025f, 1.80f, z + 0.12f, x + 0.065f, 1.825f, z + 0.13f, 0x101010, HS_MAT_MATTE);
+    stage_box(x - 0.07f, 1.84f, z + 0.12f, x - 0.02f, 1.85f, z + 0.13f, hair, HS_MAT_MATTE);             /* brows */
+    stage_box(x + 0.02f, 1.84f, z + 0.12f, x + 0.07f, 1.85f, z + 0.13f, hair, HS_MAT_MATTE);
+    stage_box(x - 0.007f, 1.75f, z + 0.12f, x + 0.007f, 1.79f, z + 0.14f, shade(skin | 0xFF000000u, 0.85f) & 0xFFFFFF, HS_MAT_MATTE);   /* nose */
+    stage_box(x - 0.04f, 1.71f, z + 0.12f, x + 0.04f, 1.72f, z + 0.13f, 0x5A2A2A, HS_MAT_MATTE);         /* mouth */
     return first;
 }
 
@@ -1507,7 +1531,7 @@ enum { SHOT_WIDE, SHOT_REPORTER, SHOT_PODIUM };
 static int press_shot(void)
 {
     if (s_w.done) return SHOT_WIDE;
-    if (s_w.phase == 0) return s_w.qi == 0 && s_w.t < 2.0f ? SHOT_WIDE : SHOT_REPORTER;
+    if (s_w.phase == 0) return s_w.qi == 0 && s_w.t < 3.5f ? SHOT_WIDE : SHOT_REPORTER;
     return SHOT_PODIUM;
 }
 
@@ -1519,10 +1543,10 @@ static void press_camera(void)
     static int last = -1;
     switch (shot) {
     case SHOT_REPORTER:
-        e[0] = rx + 1.3f; e[1] = 1.55f; e[2] = 2.4f; at[0] = rx; at[1] = 1.15f; at[2] = rz; fov = 30.0f;
+        e[0] = rx + 1.1f; e[1] = 1.95f; e[2] = 2.6f; at[0] = rx; at[1] = 1.2f; at[2] = rz; fov = 34.0f;
         break;
     case SHOT_PODIUM:
-        e[0] = 5.55f; e[1] = 1.62f; e[2] = 4.2f; at[0] = 5.0f; at[1] = 1.55f; at[2] = 1.2f; fov = 22.0f;
+        e[0] = 5.8f; e[1] = 1.75f; e[2] = 5.2f; at[0] = 5.0f; at[1] = 1.4f; at[2] = 1.3f; fov = 30.0f;
         break;
     default:
         e[0] = 5.0f; e[1] = 2.6f; e[2] = 7.9f; at[0] = 5.0f; at[1] = 1.3f; at[2] = 1.2f; fov = 52.0f;
@@ -1585,6 +1609,7 @@ static void panel_rects(void)
         /* the 3D press room is under this: a lower third for the question and the answers */
         rect(20.0f, 294.0f, 600.0f, 150.0f, 0xC8000000u);
         rect(20.0f, 294.0f, 600.0f, 3.0f, 0xFFC8202Cu);
+        rect(150.0f, 14.0f, 340.0f, 26.0f, 0xA0000000u);              /* the title over the ceiling lights */
     } else if (s_w.panel == P_PRESSER) {
         /* the press room: a step-and-repeat backdrop, the table, the microphones */
         int r, c;
