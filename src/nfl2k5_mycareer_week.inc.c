@@ -470,9 +470,107 @@ static void drill_attempt_done(void)
     s_w.score = 0.0f;
 }
 
+#define FLOWS 0x00E602B8u
+/* Practice books no player stats (the accessor reads nothing there), so a snap that booked nothing
+ * is scored from the game's own play result: the last-play line it formats (0x00BA303C, the
+ * "17 yard Pass Completion" the pack shows; docs/PRESENTATION-POSTPLAY-SACK-20261018.md) and the
+ * ball carrier when the whistle blew ([[0xE602EC]+0x1A4], an actor; +0x3C its record). The line
+ * gives the yards and the kind of play; the carrier says whether it was the MyPlayer's. */
+#define PLAY_TEXT 0x00BA303Cu
+enum { PK_NONE, PK_RUN, PK_COMP, PK_INC, PK_INT, PK_SACK, PK_FG_GOOD, PK_FG_MISS, PK_PUNT };
+static int play_parse(char *txt, size_t n, int *yards, int *td)
+{
+    char low[128];
+    size_t i;
+    int kind = PK_NONE;
+    wtoa(PLAY_TEXT, txt, n);
+    for (i = 0; txt[i] && i + 1 < sizeof low; i++) low[i] = (char)tolower((unsigned char)txt[i]);
+    low[i] = 0;
+    *yards = 0; *td = strstr(low, "touchdown") != NULL;
+    {   /* the yards: the first number in front of "yard" */
+        const char *y = strstr(low, "yard");
+        if (y) {
+            const char *p = y;
+            while (p > low && (p[-1] == ' ' || p[-1] == '-')) p--;
+            while (p > low && isdigit((unsigned char)p[-1])) p--;
+            if (p > low && p[-1] == '-' && p - 1 > low && p[-2] == ' ') p--;    /* "-3 yard" */
+            *yards = atoi(p);
+        }
+    }
+    if (strstr(low, "intercept")) kind = PK_INT;
+    else if (strstr(low, "incomplet")) kind = PK_INC;
+    else if (strstr(low, "sack")) kind = PK_SACK;
+    else if (strstr(low, "complet") || strstr(low, "pass")) kind = PK_COMP;
+    else if (strstr(low, "field goal")) kind = strstr(low, "no good") || strstr(low, "miss") ? PK_FG_MISS : PK_FG_GOOD;
+    else if (strstr(low, "punt")) kind = PK_PUNT;
+    else if (strstr(low, "run") || strstr(low, "rush") || strstr(low, "scramble") || strstr(low, "yard")) kind = PK_RUN;
+    return kind;
+}
+
+/* The play as the drill's stat slots (k_wsel's order for the group). Defence in practice: the
+ * MyPlayer's unit's stops (a run or catch held to 3 yards or less, sacks, picks, breakups). */
+static void play_to_slots(int group, int kind, int yards, int td, int mine, double v[NSEL])
+{
+    memset(v, 0, sizeof(double) * NSEL);
+    switch (group) {
+    case W_QB:
+        if (kind == PK_COMP || kind == PK_INC || kind == PK_INT) v[1] = 1;
+        if (kind == PK_COMP) { v[0] = 1; v[2] = yards; v[3] = td; v[5] = yards; }
+        if (kind == PK_INT) v[4] = 1;
+        if (kind == PK_RUN && mine) { v[6] = 1; v[7] = yards; v[8] = td; }
+        break;
+    case W_RB:
+        if (kind == PK_RUN && mine) { v[0] = 1; v[1] = yards; v[2] = td; v[3] = yards; v[5] = yards > 3 ? yards - 3 : 0; }
+        if (kind == PK_COMP && mine) { v[6] = 1; v[7] = yards; v[8] = td; }
+        break;
+    case W_WR: case W_TE:
+        if (kind == PK_COMP && mine) { v[0] = 1; v[1] = yards; v[2] = td; v[3] = yards; v[5] = yards > 5 ? yards - 5 : 0; }
+        break;
+    case W_DL: case W_LB: case W_DB:
+        if ((kind == PK_RUN || kind == PK_COMP) && yards <= 3) v[0] = 1;
+        if (kind == PK_SACK) { v[1] = 1; v[0] = 1; }
+        if (kind == PK_INT) v[2] = 1;
+        if (kind == PK_RUN && yards < 0) v[4] = 1;
+        if (kind == PK_INC) v[5] = 1;
+        break;
+    case W_OL:
+        if (kind == PK_RUN) { v[0] = 1; v[2] = yards; }
+        if (kind == PK_COMP || kind == PK_INC || kind == PK_INT) v[1] = 1;
+        if (kind == PK_COMP) v[3] = yards;
+        if (kind == PK_SACK) v[4] = 1;
+        break;
+    case W_K:
+        if (kind == PK_FG_GOOD || kind == PK_FG_MISS) v[1] = 1;
+        if (kind == PK_FG_GOOD) { v[0] = 1; v[2] = yards; }
+        break;
+    case W_P:
+        if (kind == PK_PUNT) { v[0] = 1; v[1] = yards; }
+        break;
+    }
+}
+
+/* The play result object ([0xE602D4], 0x00B28260 after match setup), read in practice (measured
+ * 2026-11-11, t103): +0x58 the yards to go as a float in field units (91.44 a yard: 914.4 before a
+ * 10-yard down, -45.45 after a 10.5-yard gain), +0xAC the catch target's record while the ball
+ * is in the air and caught (cleared at the whistle). The carrier actor ([[0xE602EC]+0x1A4]) holds
+ * the passer or runner during the play and is cleared at the whistle too. */
+#define PLAY_RESULT 0x00E602D4u
+static uint32_t s_whistle_carrier;              /* the last record the ball was with during the play */
+static uint32_t s_play_target;                  /* the last catch target during the play */
+static float s_togo0, s_togo1;                  /* yards to go (field units) at the snap and at the whistle */
+static int s_togo_set;
+static uint32_t carrier_record(void)
+{
+    uint32_t ds = MEM32(0x00E602ECu), actor, rec;
+    if (ds < 0x10000u || ds >= 0x04000000u) return 0;
+    actor = MEM32(ds + 0x1A4u);
+    if (actor < 0x10000u || actor >= 0x04000000u) return 0;
+    rec = MEM32(actor + 0x3Cu);
+    return rec >= 0x10000u && rec < 0x04000000u ? rec : 0;
+}
+
 /* The pad poll (guest thread, every frame): a snap = the flow entering live play (14) and leaving
  * it; the stats the snap changed are read when it ends. */
-#define FLOWS 0x00E602B8u
 #define SD_SCRIMMAGE 0x014F2828u                   /* the pack's Scrimmage Settings (practice) */
 static void drill_service(void)
 {
@@ -492,6 +590,17 @@ static void drill_service(void)
     if (!rec) { s_w.flow_prev = flow; return; }
     d = &k_drills[s_w.armed - 1];
     if (flow != s_w.flow_prev && s_h.log) MH_LOG("drill flow %u -> %u\n", s_w.flow_prev, flow);
+    if (s_w.in_play) {                          /* during the play: who has it, who it went to, the yards to go */
+        uint32_t res = MEM32(PLAY_RESULT), c = carrier_record();
+        if (c) s_whistle_carrier = c;
+        if (res >= 0x10000u && res < 0x04000000u) {
+            uint32_t tg = MEM32(res + 0xACu);
+            float togo = MEMF(res + 0x58u);
+            if (tg >= 0x10000u && tg < 0x04000000u) s_play_target = tg;
+            if (flow == 14 && !s_togo_set && togo != 0.0f && togo > -20000.0f && togo < 20000.0f) { s_togo0 = togo; s_togo_set = 1; }
+            if (flow != 14 && s_togo_set >= 1 && togo > -20000.0f && togo < 20000.0f) { s_togo1 = togo; s_togo_set = 2; }
+        }
+    }
     if (flow == 14 && s_w.flow_prev != 14) {
         if (!s_w.in_play) read_group(rec, d->group, 0, s_w.snap0);
         s_w.in_play = 1;
@@ -500,6 +609,24 @@ static void drill_service(void)
         int k;
         s_w.in_play = 0;
         read_group(rec, d->group, 0, now);
+        {   /* nothing booked (practice): the game's play result instead */
+            double moved = 0;
+            for (k = 0; k < NSEL; k++) moved += fabs(now[k] - s_w.snap0[k]);
+            if (moved == 0.0) {
+                char txt[96];
+                int yards, td, kind = play_parse(txt, sizeof txt, &yards, &td);
+                uint32_t who = kind == PK_COMP ? s_play_target : s_whistle_carrier;
+                int mine = who && same_player(who, s_w.rec);
+                double pv[NSEL];
+                if (!yards && s_togo_set == 2) yards = (int)floorf((s_togo0 - s_togo1) / 91.44f + 0.5f);   /* the line names no yards */
+                if (kind == PK_INC || kind == PK_INT) yards = 0;
+                play_to_slots(d->group, kind, yards, td, mine, pv);
+                for (k = 0; k < NSEL; k++) now[k] = s_w.snap0[k] + pv[k];
+                fprintf(stderr, "[MCHOME] drill practice play: \"%s\" -> kind %d, %d yards%s, %s %08X%s\n", txt, kind, yards,
+                        td ? ", touchdown" : "", kind == PK_COMP ? "target" : "carrier", who, mine ? " (MyPlayer)" : "");
+            }
+            s_whistle_carrier = 0; s_play_target = 0; s_togo_set = 0;
+        }
         v = drill_value(d, now, s_w.snap0);
         s_w.score += v;
         s_w.snaps++;
@@ -540,7 +667,11 @@ static void play_log_service(void)
 int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns)
 {
     const Drill *d;
-    if (!s_h.on || !s_w.armed || !s_w.rec || MEM32(FLOWS) < 5 || MEM32(FLOWS) > 18) return 0;
+    static int on = -1;
+    /* Off unless NFL2K5_MC_HOME_DRILL_BANNER=1: in practice the HUD's text does not show (its rects do),
+     * so the banner would be an empty box; the Practice Report has the attempts. */
+    if (on < 0) { const char *e = getenv("NFL2K5_MC_HOME_DRILL_BANNER"); on = e && *e == '1'; }
+    if (!on || !s_h.on || !s_w.armed || !s_w.rec || MEM32(FLOWS) < 5 || MEM32(FLOWS) > 18) return 0;
     d = &k_drills[s_w.armed - 1];
     snprintf(out, n, "DRILL  %s", d->name);
     if (s_w.flash_until && GetTickCount() < s_w.flash_until) snprintf(sub, ns, "%s", s_w.flash);
@@ -740,7 +871,8 @@ static void presser_build(void)
     {
         const double *v = p->v;
         switch (p->group) {
-        case W_QB: snprintf(q, sizeof q, "%.0f of %.0f for %.0f yards, %.0f touchdowns and %.0f picks. Grade your day.", v[0], v[1], v[2], v[3], v[4]); break;
+        case W_QB: snprintf(q, sizeof q, "%.0f of %.0f for %.0f yards, %.0f touchdown%s and %.0f pick%s. Grade your day.", v[0], v[1], v[2], v[3],
+                            v[3] == 1 ? "" : "s", v[4], v[4] == 1 ? "" : "s"); break;
         case W_RB: snprintf(q, sizeof q, "%.0f carries for %.0f yards. Were the holes there today?", v[0], v[1]); break;
         case W_WR: case W_TE: snprintf(q, sizeof q, "%.0f catches for %.0f yards. Are you getting enough targets?", v[0], v[1]); break;
         case W_OL: snprintf(q, sizeof q, "The line gave up %.0f sacks today. What happened up front?", v[4]); break;
@@ -1225,13 +1357,16 @@ static void stage_build(int kind)
                       (i & 1) ? 0x2A2A34 : 0x34343F, HS_MAT_FABRIC);
         for (i = 0; i < 4; i++) stage_box(-24.0f + 16.0f * (float)i, 22.0f, 24.0f, -20.0f + 16.0f * (float)i, 24.0f, 24.5f, 0xFFFFFF, HS_MAT_EMISSIVE);
         stage_box(1.2f, 0, 6.2f, 1.9f, 0.9f, 6.9f, 0x3A3A44, HS_MAT_MATTE);            /* the bench's end */
-        { XboxHostLight l = { { 0.0f, 12.0f, -6.0f }, { 1.4f, 1.4f, 1.35f }, 40.0f }; s_stage.light[0] = l; }
-        { XboxHostLight l = { { -8.0f, 10.0f, 4.0f }, { 0.8f, 0.85f, 1.0f }, 30.0f }; s_stage.light[1] = l; }
-        s_stage.nlight = 2;
+        { XboxHostLight l = { { 0.0f, 14.0f, 0.0f }, { 2.2f, 2.2f, 2.1f }, 60.0f }; s_stage.light[0] = l; }
+        { XboxHostLight l = { { -12.0f, 12.0f, 8.0f }, { 1.4f, 1.45f, 1.6f }, 50.0f }; s_stage.light[1] = l; }
+        { XboxHostLight l = { { 10.0f, 12.0f, -10.0f }, { 1.2f, 1.2f, 1.3f }, 50.0f }; s_stage.light[2] = l; }
+        s_stage.nlight = 3;
+        s_stage.sky[0] = 0.55f; s_stage.sky[1] = 0.6f; s_stage.sky[2] = 0.7f;
+        s_stage.ground[0] = 0.25f; s_stage.ground[1] = 0.35f; s_stage.ground[2] = 0.2f;
         s_stage.room[0] = -30; s_stage.room[1] = -40; s_stage.room[2] = 30; s_stage.room[3] = 40; s_stage.ceiling = 40.0f;
-        s_stage.eye[0] = -1.4f; s_stage.eye[1] = 1.6f; s_stage.eye[2] = 2.2f;
-        s_stage.at[0] = 0.6f; s_stage.at[1] = 1.9f; s_stage.at[2] = 8.0f;
-        s_stage.fov_y = 55.0f;
+        s_stage.eye[0] = -3.0f; s_stage.eye[1] = 1.7f; s_stage.eye[2] = 1.0f;
+        s_stage.at[0] = 2.0f; s_stage.at[1] = 1.2f; s_stage.at[2] = 9.5f;
+        s_stage.fov_y = 60.0f;
     }
     fprintf(stderr, "[MCHOME] stage %s: %d boxes, %d meshes\n", kind == STG_PRESS ? "press room" : "sideline", s_stage.nbox, s_stage.nmesh);
 }
@@ -1281,9 +1416,9 @@ static void panel_rects(void)
             rect(sx - 66.0f, sy - 70.0f, 132.0f, 124.0f, 0xFF26254Au);
             if (tex) rect_tex(sx - 60.0f, sy - 64.0f, 120.0f, 112.0f, tex, 0xFFFFFFFFu);
         }
-        rect(20.0f, 320.0f, 600.0f, 150.0f, 0xD0000000u);
-        rect(30.0f, 330.0f, 120.0f, 120.0f, 0xFF26254Au);
-        if (tex) rect_tex(36.0f, 336.0f, 108.0f, 108.0f, tex, 0xFFC8D0FFu);
+        rect(20.0f, 294.0f, 600.0f, 150.0f, 0xD0000000u);
+        rect(30.0f, 302.0f, 110.0f, 104.0f, 0xFF26254Au);
+        if (tex) rect_tex(35.0f, 307.0f, 100.0f, 94.0f, tex, 0xFFC8D0FFu);
     } else if (s_w.panel == P_PRESSER) {
         /* the press room: a step-and-repeat backdrop, the table, the microphones */
         int r, c;
@@ -1309,35 +1444,35 @@ static void panel_rects(void)
             uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
             if (t) rect_tex(262.0f, 104.0f, 116.0f, 104.0f, t, 0xFFFFFFFFu);
         }
-        rect(20.0f, 320.0f, 600.0f, 150.0f, 0xD0000000u);
-        rect(30.0f, 330.0f, 120.0f, 120.0f, 0xFF26254Au);            /* the reporter */
+        rect(20.0f, 294.0f, 600.0f, 150.0f, 0xD0000000u);
+        rect(30.0f, 302.0f, 110.0f, 104.0f, 0xFF26254Au);            /* the reporter */
         {
             uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto);
-            if (t) rect_tex(36.0f, 336.0f, 108.0f, 108.0f, t, 0xFFC8D0FFu);
+            if (t) rect_tex(35.0f, 307.0f, 100.0f, 94.0f, t, 0xFFC8D0FFu);
         }
     } else if (s_w.panel == P_INTERVIEW) {
         if (!s_h.host) rect(0.0f, 0.0f, 640.0f, 480.0f, 0x90000000u);
-        rect(20.0f, 300.0f, 600.0f, 170.0f, 0xE0101018u);
-        rect(20.0f, 300.0f, 600.0f, 4.0f, 0xFFC03030u);
-        rect(30.0f, 312.0f, 110.0f, 110.0f, 0xFF26254Au);
-        { uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto); if (t) rect_tex(36.0f, 318.0f, 98.0f, 98.0f, t, 0xFFFFE0D0u); }
-        rect(20.0f, 30.0f, 280.0f, 150.0f, 0xC0000000u);
+        rect(20.0f, 288.0f, 600.0f, 156.0f, 0xE0101018u);
+        rect(20.0f, 288.0f, 600.0f, 4.0f, 0xFFC03030u);
+        rect(30.0f, 300.0f, 110.0f, 104.0f, 0xFF26254Au);
+        { uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto); if (t) rect_tex(35.0f, 305.0f, 100.0f, 94.0f, t, 0xFFFFE0D0u); }
+        rect(20.0f, 24.0f, 300.0f, 170.0f, 0xC0000000u);
     } else rect(40.0f, 40.0f, 560.0f, 360.0f, 0xD0101014u);
     if (s_w.panel == P_STATUS)
         for (m = 0; m < METERS; m++) meter_bar(372.0f, 100.0f + 34.0f * (float)m, m);
     if ((s_w.panel == P_INTERVIEW || s_w.panel == P_PRESSER) && s_w.phase == 1) {
-        float y0 = s_w.panel == P_PRESSER ? 372.0f : 352.0f;
+        float y0 = s_w.panel == P_PRESSER ? 352.0f : 346.0f;
         rect(170.0f, y0 - 21.0f + 22.0f * (float)s_w.pick, 440.0f, 20.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
     }
     if (s_w.panel == P_FILM && s_w.phase == 1)
         rect(70.0f, 176.0f + 30.0f * (float)s_w.pick, 500.0f, 24.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
     /* the arrows after an answer: on the interview's top-left card, or in the presser's corner */
     if ((s_w.panel == P_INTERVIEW || s_w.panel == P_PRESSER) && (s_w.phase == 2 || s_w.done)) {
-        float x = s_w.panel == P_PRESSER ? 470.0f : 260.0f, y = s_w.panel == P_PRESSER ? 120.0f : 66.0f;
-        if (s_w.panel == P_PRESSER) rect(400.0f, 96.0f, 230.0f, 140.0f, 0xC0000000u);
+        float x = s_w.panel == P_PRESSER ? 606.0f : 298.0f, y = s_w.panel == P_PRESSER ? 112.0f : 92.0f;
+        if (s_w.panel == P_PRESSER) rect(404.0f, 90.0f, 222.0f, 124.0f, 0xC0000000u);
         for (m = 0; m < METERS; m++) {
             int d = s_w.done ? s_w.sum[m] : s_w.delta[m];
-            if (d) arrow(x, y + 28.0f * (float)m, d > 0, d > 0 ? 0xFF2FD27Eu : 0xFFFF4848u);
+            if (d) arrow(x, y + 26.0f * (float)m, d > 0, d > 0 ? 0xFF2FD27Eu : 0xFFFF4848u);
         }
     }
 }
@@ -1447,7 +1582,7 @@ static void panel_text(void)
     case P_PRESSER: {
         const QA *a = &s_w.qa[s_w.qi];
         int pr = s_w.panel == P_PRESSER, chars = (int)(s_w.t * 45.0f);
-        float qy = pr ? 332.0f : 312.0f, ay = pr ? 372.0f : 352.0f;
+        float qy = pr ? 318.0f : 312.0f, ay = pr ? 352.0f : 346.0f;
         if (pr) {
             char me[48] = "", f[32], l[32];
             uint32_t rec = me_rec();
@@ -1460,33 +1595,31 @@ static void panel_text(void)
             } else tx(me, 320.0f, 268.0f, 0xFF101010u);
         } else {
             snprintf(b, sizeof b, "%s %d   %s %d", s_w.pg.me, s_w.pg.us, s_w.pg.opp, s_w.pg.them);
-            tx("POSTGAME", 160.0f, 40.0f, 0xFFFFD040u);
-            tx(b, 160.0f, 64.0f, 0xFFFFFFFFu);
+            tx("POSTGAME", 170.0f, 46.0f, 0xFFFFD040u);
+            tx(b, 170.0f, 70.0f, 0xFFFFFFFFu);
         }
-        tx(k_reporters[s_w.reporter][0], pr ? 90.0f : 85.0f, pr ? 452.0f : 428.0f, 0xFFFFFFFFu);
-        tx(k_reporters[s_w.reporter][1], pr ? 90.0f : 85.0f, pr ? 470.0f : 446.0f, 0xFFB0B0B0u);
+        tx(k_reporters[s_w.reporter][0], 85.0f, 424.0f, 0xFFFFFFFFu);
+        tx(k_reporters[s_w.reporter][1], 85.0f, 441.0f, 0xFFB0B0B0u);
         if (s_w.done) {
             tx(pr ? "That's all. Thanks, everybody." : "Thanks for your time. Congratulations.", 385.0f, qy, 0xFFFFFFFFu);
-            tx("|CROSS| Continue", 385.0f, qy + 100.0f, 0xFFC0C0C0u);
+            tx("|CROSS| Continue", 385.0f, 430.0f, 0xFFC0C0C0u);
         } else if (s_w.phase == 0) {
             snprintf(b, sizeof b, "%.*s", chars, a->q);
-            tx_wrap(b, 52, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
+            tx_wrap(b, 46, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
         } else if (s_w.phase == 1) {
-            tx_wrap(a->q, 52, 385.0f, qy - 10.0f, 18.0f, 2, 0xFFC0C0C0u);
+            tx_wrap(a->q, 46, 385.0f, qy - 4.0f, 17.0f, 2, 0xFFC0C0C0u);
             for (i = 0; i < a->na; i++) tx(a->a[i], 390.0f, ay + 22.0f * (float)i, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
         } else {
             snprintf(b, sizeof b, "\"%s\"", a->a[s_w.chosen]);
-            tx_wrap(b, 52, 385.0f, qy, 20.0f, 2, 0xFFFFFFFFu);
-            tx("|CROSS| Next", 385.0f, qy + 100.0f, 0xFFC0C0C0u);
+            tx_wrap(b, 46, 385.0f, qy + 10.0f, 20.0f, 3, 0xFFFFFFFFu);
+            tx("|CROSS| Next", 385.0f, 430.0f, 0xFFC0C0C0u);
         }
         if (s_w.phase == 2 || s_w.done) {
-            float x = pr ? 470.0f : 260.0f, y = pr ? 120.0f : 66.0f;
-            if (!pr) y += 50.0f;
+            float x = pr ? 505.0f : 160.0f, y = pr ? 118.0f : 98.0f;
             for (i = 0; i < METERS; i++) {
                 int d = s_w.done ? s_w.sum[i] : s_w.delta[i];
                 snprintf(b, sizeof b, "%s %s%d", k_meter_name[i], d > 0 ? "+" : "", d);
-                tx(b, x - (pr ? 0.0f : 100.0f) + (pr ? 70.0f : 0.0f) - (pr ? 70.0f : 0.0f), y - 10.0f + 28.0f * (float)i - (pr ? 0.0f : 50.0f),
-                   d > 0 ? 0xFF60FF60u : d < 0 ? 0xFFFF7070u : 0xFF909090u);
+                tx(b, x, y + 26.0f * (float)i, d > 0 ? 0xFF60FF60u : d < 0 ? 0xFFFF7070u : 0xFF909090u);
             }
         }
         break; }

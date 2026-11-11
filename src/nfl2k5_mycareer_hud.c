@@ -361,8 +361,10 @@ static uint32_t font(int i)
 static float text_w(int f, uint32_t w)
 {
     uint32_t fo = font(f);
+    float tw;
     if (!fo || !w) return 0;
-    return (float)(int32_t)gcall(sub_00049410, fo, w);
+    tw = (float)(int32_t)gcall(sub_00049410, fo, w);
+    return tw >= 0.0f && tw <= 640.0f ? tw : 0.0f;      /* practice: a width outside the screen (seen as left-aligned text gone) */
 }
 
 /* align: 0 centre, -1 left edge at x, 1 right edge at x. Returns the width. */
@@ -994,8 +996,8 @@ static uint32_t ih_line(void)
             rrect(L, T, W, 17.0f, 0, 0xFF1A5AD0u, 0xFF0D2E8Eu, 0);
             rect(L, T + 17.0f, W, 1.5f, 0xFFF2C200u);
             rrect(L, T + 18.5f, W, 22.0f, 0, 0xEE2C2C2Cu, 0xEE0E0E0Eu, 0);
-            text(a, F_LABEL, L + 6.0f, T + 13.5f, 0xFFFFFFFFu, -1);
-            text(b2, F_LABEL, L + 6.0f, T + 34.0f, 0xFFF2C200u, -1);
+            text(a, F_LABEL, L + W * 0.5f, T + 13.5f, 0xFFFFFFFFu, 0);
+            text(b2, F_LABEL, L + W * 0.5f, T + 34.0f, 0xFFF2C200u, 0);
         }
     }
     if (s.fullcam) cam_full_end();

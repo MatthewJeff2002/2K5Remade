@@ -315,7 +315,7 @@ typedef struct {
     int valid;
     int tier;                 /* 0 apartment, 1 house, 2 the Crib */
     long long bank;           /* dollars */
-    int week;                 /* last week paid ([0xE576B4]) */
+    int week;                 /* last week paid ([0xE576B4]); -1 never (week 0 is the first game week) */
     int salary;               /* dollars a year, last seen */
     int agent_req;            /* 0 none, 1 stay, 2 trade */
     int agent_week;           /* week the trade request was made */
@@ -433,7 +433,7 @@ static void career_load(uint32_t rec)
         if (s_c.bank < 0) s_c.bank = 0;
         if (sb) fprintf(stderr, "[MCHOME] new career: starting bank $%lld (NFL2K5_MC_HOME_START_BANK)\n", s_c.bank);
     }
-    s_c.week = (int)ini_get("week", 0);
+    s_c.week = (int)ini_get("week", -1);
     s_c.salary = (int)ini_get("salary", 0);
     s_c.agent_req = (int)ini_get("agent_req", 0);
     s_c.agent_week = (int)ini_get("agent_week", 0);
@@ -466,7 +466,7 @@ static void career_pay(uint32_t rec)
     int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000;
     s_c.salary = salary;
     if (week < 0 || week > 60) { MH_LOG("pay: week %d out of range\n", week); return; }
-    if (s_c.week == 0 || week < s_c.week) {
+    if (s_c.week < 0 || week < s_c.week) {
         s_c.week = week;                       /* first visit, or a new season */
     } else if (week > s_c.week) {
         long long pay = (long long)(week - s_c.week) * salary / 17;
