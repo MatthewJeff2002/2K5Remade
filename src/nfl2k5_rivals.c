@@ -208,7 +208,7 @@ int rv_meeting(RvState *s, RvRival *r, int his_result, const RvEvent *e, int sw)
         if (r->heat >= 45 || (e && e->torched && r->heat >= 30)) {
             r->mood = RV_MOOD_BITTER;
             if (e && e->torched && r->bumps > -3 && was) { bump = -1; r->bumps--; }
-        } else {
+        } else if (was) {                                   /* beaten by you: a rival cools (a newcomer just takes the loss) */
             r->mood = RV_MOOD_RESPECT;
             r->heat = clampi(r->heat - 10, 0, RV_MAXHEAT);
             if (e && e->torched && r->bumps > -3 && was) { bump = -1; r->bumps--; }
@@ -217,7 +217,7 @@ int rv_meeting(RvState *s, RvRival *r, int his_result, const RvEvent *e, int sw)
             r->mood = RV_MOOD_RESPECT;
             r->heat = RV_END - 1;
             r->active = 0;
-            rv_news(s, sw, "Rivalry settled: %s. Two straight wins and he is talking respect now.", r->name);
+            rv_news(s, sw, "Rivalry settled: %s. Two straight wins over him.", r->name);
         }
     }
     r->last_sw = sw;

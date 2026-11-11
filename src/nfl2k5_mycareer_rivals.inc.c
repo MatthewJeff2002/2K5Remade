@@ -484,6 +484,28 @@ static void rivals_on_home(void)
         int sw = year * 100 + w;
         s_rvt.team = oi; s_rvt.sw = sw; s_rvt.week = w + 1;
         rv_team_name(oi, s_rvt.opp, sizeof s_rvt.opp);
+        {   /* tests only: NFL2K5_MC_RIVALS_TEST_SEED=1 makes a starter of the next opponent a rival (heat 30,
+             * a moment that says it is a test seed), so the rivalry week's screens and goals can be checked
+             * without playing half a season for a rematch. Never set in normal play. */
+            const char *ts = getenv("NFL2K5_MC_RIVALS_TEST_SEED");
+            int g = my_group(), off = g <= W_TE || g == W_OL;
+            if (ts && *ts == '1' && rv_active_on_team(&s_rv, oi) < 0 && rv_roster(oi)) {
+                for (i = 0; i < s_rvn; i++) {
+                    int pg = w_group((unsigned)(s_rvp[i].pos > 16 ? 16 : s_rvp[i].pos));
+                    if (s_rvp[i].rank == 1 && (off ? (pg == W_DL || pg == W_LB) : pg == W_QB)) break;
+                }
+                if (i < s_rvn) {
+                    RvRival *r = rv_get(&s_rv, s_rvp[i].key, s_rvp[i].name, RV_KIND_PLAYER, s_rvp[i].pos, oi, s_rvt.opp, year * 100 + week);
+                    if (r) {
+                        r->heat = r->peak = 30; r->last_dom = 1; r->mood = RV_MOOD_COCKY; r->last_sw = year * 100 + week;
+                        snprintf(r->last, sizeof r->last, "TEST SEED (not from a game)");
+                        snprintf(r->best, sizeof r->best, "TEST SEED (not from a game)");
+                        rv_rank(&s_rv);
+                        RV_LOG("TEST SEED: %s (%s, %s) made a rival for the screens test\n", r->name, rv_pos_name(r->pos), s_rvt.opp);
+                    }
+                }
+            }
+        }
         s_rvt.rival = rv_active_on_team(&s_rv, oi);
         if (s_rv.snap_sw != sw || s_rv.snap_team != oi) {    /* the fallback's snapshot */
             rv_roster(oi);
