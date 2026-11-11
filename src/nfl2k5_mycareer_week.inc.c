@@ -191,6 +191,11 @@ static struct {
 
 static int week_panel(void) { return s_w.panel; }
 
+/* The season and week as one number (the year field [0xE576B8] x 100 + the week [0xE576B4]): a new
+ * season starts its weeks again at 0, so "done this week" marks (the Film Room, the post-game)
+ * carry the season too. */
+static int season_week(void) { return (int)(MEM32(0x00E576B8u) & 0xFFFFu) * 100 + (int)MEM32(0x00E576B4u); }
+
 static void meter_add(int m, int d)
 {
     s_c.meter[m] += d;
@@ -753,7 +758,7 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
         read_group(c, w_group(MEM8(rec + 0x35u) > 16 ? 16 : MEM8(rec + 0x35u)), 0, p->v);
     }
     p->rec = rec;
-    p->week = (int)MEM32(0x00E576B4u);
+    p->week = season_week();
     p->group = w_group(MEM8(rec + 0x35u) > 16 ? 16 : MEM8(rec + 0x35u));
     p->home = side == 1;
     p->us = (int)(p->home ? home_points : away_points);
@@ -1227,7 +1232,7 @@ static int panel_frame(uint32_t fsm)
                 s_w.done = 1;
                 if (s_w.panel == P_FILM) {
                     int pts = s_w.film_right >= total ? 2 : s_w.film_right * 2 >= total ? 1 : 0;
-                    s_c.film_week = (int)MEM32(0x00E576B4u) + 1;
+                    s_c.film_week = season_week() + 1;
                     s_c.sp += pts; s_c.sp_total += pts;
                     if (pts) meter_add(M_COACH, s_w.film_right >= total ? 3 : 1);
                     career_save();
@@ -1641,7 +1646,7 @@ static void facility_action(uint32_t fsm, int row)
     case 1: sound(SND_SELECT); gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_DRILLS); break;
     case 2:
         sound(SND_SELECT);
-        if (s_c.film_week == (int)MEM32(0x00E576B4u) + 1) { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); s_w.done = 1;
+        if (s_c.film_week == season_week() + 1) { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); s_w.done = 1;
             snprintf(s_w.msg, sizeof s_w.msg, "You've studied this week's film. Come back after the game."); s_w.nfilm = 1; }
         else { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); }
         break;
