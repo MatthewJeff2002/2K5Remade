@@ -151,7 +151,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         if (!sh->all_ints || in > (int)(me[RV_PINT] + 0.01f)) in = sh->all_ints ? (int)(me[RV_PINT] + 0.01f) : 0;   /* picks of HIS throws only */
         if (sk > 0 || in > 0) {
             e->heat = 12 * sk + 15 * in; e->dominated = 1;
-            if (sk && in) snprintf(b, sizeof b, "Wk %d: %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
+            if (sk && in) snprintf(b, sizeof b, "Wk %d: had %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
             else if (sk) snprintf(b, sizeof b, "Wk %d: sacked you %s", wk, sk == 1 ? "once" : sk == 2 ? "twice" : "three-plus times");
             else snprintf(b, sizeof b, "Wk %d: picked you off%s", wk, in > 1 ? " more than once" : "");
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_PYD] >= 275.0f || me[RV_PTD] >= 3.0f)) {
@@ -165,7 +165,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         if (e->heat > 0) {
             e->dominated = 1;
             if (ff) snprintf(b, sizeof b, "Wk %d: forced a fumble, %d tackles", wk, tk);
-            else snprintf(b, sizeof b, "Wk %d: %d tackles, %d for a loss: a wall against your run game", wk, tk, tfl);
+            else snprintf(b, sizeof b, "Wk %d: made %d tackles, %d for a loss, against your run game", wk, tk, tfl);
         } else if (p->pos == 11 && p->rank == 1 && me[RV_RYD] >= 100.0f) {
             e->heat = 8; e->torched = 1;
             snprintf(b, sizeof b, "Wk %d: you ran for %.0f yards through his defense", wk, me[RV_RYD]);
@@ -174,8 +174,8 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         int in = (int)(d[RV_DINT] + 0.01f), tk = (int)d[RV_TKL];
         if (pg == W_DB && (in > 0 || tk >= 6)) {
             e->heat = 12 * in + (tk >= 6 ? 6 : 0); e->dominated = 1;
-            if (in) snprintf(b, sizeof b, "Wk %d: %d interception%s in your passing game", wk, in, in == 1 ? "" : "s");
-            else snprintf(b, sizeof b, "Wk %d: %d tackles in coverage", wk, tk);
+            if (in) snprintf(b, sizeof b, "Wk %d: had %d interception%s against your passing game", wk, in, in == 1 ? "" : "s");
+            else snprintf(b, sizeof b, "Wk %d: made %d tackles in coverage", wk, tk);
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_CYD] >= 100.0f || me[RV_CTD] >= 2.0f)) {
             e->heat = 9; e->torched = 1;
             snprintf(b, sizeof b, "Wk %d: %.0f catches, %.0f yards against his coverage", wk, me[RV_REC], me[RV_CYD]);
@@ -184,7 +184,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         float big = 0;
         if (pg == W_QB && (d[RV_PYD] >= 275.0f || d[RV_PTD] >= 3.0f)) { big = d[RV_PYD]; snprintf(b, sizeof b, "Wk %d: carved you up, %.0f yards and %.0f TD passing", wk, d[RV_PYD], d[RV_PTD]); }
         else if (pg == W_RB && (d[RV_RYD] >= 100.0f || d[RV_RTD] >= 2.0f)) { big = d[RV_RYD]; snprintf(b, sizeof b, "Wk %d: ran for %.0f yards on your defense", wk, d[RV_RYD]); }
-        else if ((pg == W_WR || pg == W_TE) && (d[RV_CYD] >= 100.0f || d[RV_CTD] >= 2.0f)) { big = d[RV_CYD]; snprintf(b, sizeof b, "Wk %d: %.0f receiving yards on your defense", wk, d[RV_CYD]); }
+        else if ((pg == W_WR || pg == W_TE) && (d[RV_CYD] >= 100.0f || d[RV_CTD] >= 2.0f)) { big = d[RV_CYD]; snprintf(b, sizeof b, "Wk %d: had %.0f receiving yards on your defense", wk, d[RV_CYD]); }
         if (big > 0) { e->heat = 10 + (g == W_DB && pg == W_WR ? 4 : 0); e->dominated = 1; }
         else if (pg == W_QB && p->rank == 1 && (me[RV_SCK] >= 1.0f || me[RV_DINT] >= 1.0f)) {
             int sk = (int)(me[RV_SCK] + 0.01f), in = (int)(me[RV_DINT] + 0.01f);
@@ -196,7 +196,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
     } else if (g == W_OL && (pg == W_DL || pg == W_LB)) {
         int sk = (int)(d[RV_SCK] + 0.01f), tfl = (int)(d[RV_TFL] + 0.01f);
         e->heat = 12 * sk + (tfl >= 2 ? 5 * tfl : 0);
-        if (e->heat > 0) { e->dominated = 1; snprintf(b, sizeof b, "Wk %d: %d sack%s through your line", wk, sk, sk == 1 ? "" : "s"); }
+        if (e->heat > 0) { e->dominated = 1; snprintf(b, sizeof b, "Wk %d: had %d sack%s through your line", wk, sk, sk == 1 ? "" : "s"); }
     }
     n = (int)strlen(b);
     (void)n;
