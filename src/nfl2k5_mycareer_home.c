@@ -336,6 +336,12 @@ typedef struct {
     int pg_week;              /* the week of the last game the interview/presser covered */
     int upg[28];              /* points bought into each rating (our record of it) */
     int attire;               /* the press conference: 0 the jersey, 1 the jersey over long sleeves */
+    /* the career's timeline, so a week is paid once however often its saves are loaded: a place in a
+     * season is the league week, the preseason's first (0..49) and the regular season's after
+     * (100 + week); a place on the timeline is season * 200 + that. -1 = not known yet. */
+    int season;               /* seasons begun since this file first saw the career */
+    int tl_at;                /* the place in the season at the last visit */
+    int tl_paid;              /* the furthest place on the timeline ever paid */
 } Career;
 
 static Career s_c;
@@ -391,6 +397,7 @@ static void career_save(void)
     PUTI("happiness", s_c.meter[3]); PUTI("points", s_c.sp); PUTI("points_total", s_c.sp_total);
     PUTI("drill_week", s_c.dweek); PUTI("drill_day", s_c.dday); PUTI("drill_week_earned", s_c.wk_earned);
     PUTI("film_week", s_c.film_week); PUTI("postgame_week", s_c.pg_week); PUTI("press_attire", s_c.attire);
+    PUTI("season", s_c.season); PUTI("timeline_at", s_c.tl_at); PUTI("timeline_paid", s_c.tl_paid);
     {
         char reps[160] = "", upg[200] = "";
         int i;
@@ -474,6 +481,9 @@ static void career_load(uint32_t rec)
         s_c.wk_earned = (int)ini_get("drill_week_earned", 0);
         s_c.film_week = (int)ini_get("film_week", 0); s_c.pg_week = (int)ini_get("postgame_week", 0);
         s_c.attire = ini_get("press_attire", 0) == 1;
+        s_c.season = (int)ini_get("season", 0);
+        s_c.tl_at = (int)ini_get("timeline_at", -1);
+        s_c.tl_paid = (int)ini_get("timeline_paid", -1);
         GetPrivateProfileStringA(s_c.key, "drill_reps", "", b, sizeof b, s_ini);
         for (i = 0, q = b; i < 24 && *q; i++) { s_c.reps[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; }
         GetPrivateProfileStringA(s_c.key, "upgrades", "", b, sizeof b, s_ini);
@@ -483,22 +493,52 @@ static void career_load(uint32_t rec)
 }
 
 /* Pay: the record's contract value (+0x0A, $10,000 units) a year, a seventeenth of it for
- * every game week the league moved on ([0xE576B4]) since the last visit. */
+ * every game week the league moved on ([0xE576B4]) past the furthest week ever paid. Loading an
+ * earlier save of the career moves the week back; the weeks from there to the furthest one are
+ * not paid (nor their endorsements and captain points) a second time when they are replayed.
+ * SOFTDRINK MyCareer plays its preseason first and then numbers the regular season from week 0
+ * again; the year field does not move, so a new season is the preseason coming round after a
+ * season played to its end (week 15 or later). An early preseason save loaded after the end of
+ * a season cannot be told from the next season. */
 static void week_rollover(int from, int to);
+static int week_preseason(uint32_t rec);     /* nfl2k5_mycareer_week.inc.c: 1 preseason, 0 season, -1 unknown */
 static void career_pay(uint32_t rec)
 {
-    int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000;
+    int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000, pre, at, now, n = 0;
     s_c.salary = salary;
     if (week < 0 || week > 60) { MH_LOG("pay: week %d out of range\n", week); return; }
-    if (s_c.week < 0 || week < s_c.week) {
-        s_c.week = week;                       /* first visit, or a new season */
-    } else if (week > s_c.week) {
-        long long pay = (long long)(week - s_c.week) * salary / 17;
-        s_c.bank += pay;
-        fprintf(stderr, "[MCHOME] pay: weeks %d -> %d at $%d a year: +$%lld, bank $%lld\n", s_c.week, week, salary, pay, s_c.bank);
-        week_rollover(s_c.week, week);
-        s_c.week = week;
+    pre = week_preseason(rec);
+    if (pre < 0) pre = s_c.tl_at >= 0 && s_c.tl_at < 100;          /* no schedule to tell: as at the last visit */
+    at = (pre ? 0 : 100) + week;
+    if (s_c.week < 0) {                                             /* first visit: nothing owed yet */
+        s_c.season = 0; s_c.tl_at = s_c.tl_paid = at;
+    } else {
+        if (s_c.tl_paid < 0) {                                      /* a file from before the timeline: its week was paid */
+            int was_pre = s_c.week >= 5 ? 0 : pre;                  /* the preseason has at most five weeks (0..4) */
+            s_c.season = 0; s_c.tl_paid = s_c.tl_at = (was_pre ? 0 : 100) + s_c.week;
+            fprintf(stderr, "[MCHOME] pay: timeline from the old week %d (paid to place %d)\n", s_c.week, s_c.tl_paid);
+        }
+        if (at < 100 && s_c.tl_paid - s_c.season * 200 >= 115) {   /* the preseason after a full season */
+            s_c.season++;
+            fprintf(stderr, "[MCHOME] pay: season %d begins\n", s_c.season + 1);
+        }
+        now = s_c.season * 200 + at;
+        if (now > s_c.tl_paid) {
+            int paid_at = s_c.tl_paid - s_c.season * 200;           /* < 0: paid to last season */
+            n = paid_at >= 0 && (paid_at >= 100) == (at >= 100) ? at - paid_at : week;
+            s_c.tl_paid = now;
+        } else if (now < s_c.tl_paid)
+            fprintf(stderr, "[MCHOME] pay: an earlier save (%s week %d): paid to place %d already, nothing paid again\n", pre ? "preseason" : "season",
+                    week, s_c.tl_paid - s_c.season * 200);
+        s_c.tl_at = at;
     }
+    if (n > 0) {
+        long long pay = (long long)n * salary / 17;
+        s_c.bank += pay;
+        fprintf(stderr, "[MCHOME] pay: weeks %d -> %d at $%d a year: +$%lld, bank $%lld\n", week - n, week, salary, pay, s_c.bank);
+        week_rollover(week - n, week);
+    }
+    s_c.week = week;
     if (s_c.dweek != week) { s_c.dweek = week; s_c.dday = 0; s_c.wk_earned = 0; memset(s_c.reps, 0, sizeof s_c.reps); }
     {
         static int gifted;

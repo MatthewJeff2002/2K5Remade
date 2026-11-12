@@ -407,6 +407,16 @@ static int grid_find(int week, int team, int *home, int *opp)
     return -1;
 }
 
+/* The schedule shows the preseason: the MyPlayer's team has at most five games in the grid (as the
+ * Rivals' rv_phase tells it). 1 preseason, 0 regular season, -1 no schedule to tell. */
+static int week_preseason(uint32_t rec)
+{
+    int idx = -1, mi = grid_index_of(my_team(rec, &idx)), w, n = 0, h, o;
+    if (mi < 0) return -1;
+    for (w = 0; w < 21; w++) if (grid_find(w, mi, &h, &o) >= 0) n++;
+    return n == 0 ? -1 : n <= 5;
+}
+
 static int grid_score(int week, int slot, int home_side)
 {
     uint32_t c = GRID_PTS + ((uint32_t)week * 17u + (uint32_t)slot) * 10u + (home_side ? 0u : 5u);
