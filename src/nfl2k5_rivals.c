@@ -270,7 +270,7 @@ void rv_rank(RvState *s)
         int keep = r->active ? r->heat >= RV_END : r->heat >= RV_START;
         if (r->mood == RV_MOOD_TEAMMATE) keep = keep && r->active;
         if (keep) order[m++] = i;
-        else if (r->active) { r->active = 0; rv_news(s, r->last_sw, "The %s rivalry has cooled off.", r->name); }
+        else if (r->active) { r->active = 0; rv_news(s, s->last_sw > r->last_sw ? s->last_sw : r->last_sw, "The %s rivalry has cooled off.", r->name);   /* dated now, not at the last meeting */ }
     }
     for (i = 0; i < m; i++)
         for (j = i + 1; j < m; j++)
