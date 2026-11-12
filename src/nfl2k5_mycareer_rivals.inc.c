@@ -591,7 +591,7 @@ int nfl2k5_rivals_question_for_game(RvQuestion *q)
     for (i = 0; i < s_rv.n; i++) {               /* a rival from this game: active, or one who just got hot */
         const RvRival *r = &s_rv.r[i];
         if (r->team != s_rvlast.team || r->last_sw != s_rvlast.sw || r->mood == RV_MOOD_TEAMMATE) continue;
-        if (!r->active && r->heat < 15) continue;
+        if (!r->active && r->heat < 12) continue;               /* one sack or pick on you today is enough to be asked about */
         if (best < 0 || r->heat > s_rv.r[best].heat) best = i;
     }
     if (best < 0) return 0;
