@@ -92,6 +92,20 @@ static void rv_read(uint32_t pl, uint32_t scope, float v[RV_NSTAT])
 
 static void rv_team_name(int idx, char *b, size_t n) { team_label(grid_team(idx), b, n); }
 
+/* a player's surname for short lines ("vs Beckham", not "vs Jr."): the last word that is not a suffix */
+static void rv_surname(const char *name, char *out, size_t n)
+{
+    char t[48], *w[8];
+    int k = 0, i;
+    snprintf(t, sizeof t, "%s", name);
+    for (char *q = strtok(t, " "); q && k < 8; q = strtok(NULL, " ")) w[k++] = q;
+    for (i = k - 1; i > 0; i--) {
+        const char *x = w[i];
+        if (_stricmp(x, "Jr.") && _stricmp(x, "Jr") && _stricmp(x, "Sr.") && _stricmp(x, "Sr") && _stricmp(x, "II") && _stricmp(x, "III") && _stricmp(x, "IV") && _stricmp(x, "V")) break;
+    }
+    snprintf(out, n, "%s", k ? w[i < 0 ? 0 : i] : name);
+}
+
 /* SOFTDRINK MyCareer plays its preseason first, in the same schedule grid, then loads the regular
  * season into it and starts the league week at 0 again. A season week here is rv_sw(year, week),
  * plus 50 in the preseason, so the two never mix: "Pre 2" and "Wk 2" are different games. The
@@ -196,8 +210,9 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         e->heat = 14 * ff + 5 * (tfl >= 2 ? tfl : 0) + (tk >= 7 ? 4 + 2 * (tk - 7) : 0);
         if (e->heat > 0) {
             e->dominated = 1;
-            if (ff) snprintf(b, sizeof b, "%s: forced a fumble, %d tackles", wk, tk);
-            else snprintf(b, sizeof b, "%s: made %d tackles, %d for a loss, against your run game", wk, tk, tfl);
+            if (ff) snprintf(b, sizeof b, "%s: forced a fumble, %d tackle%s", wk, tk, tk == 1 ? "" : "s");
+            else if (tfl) snprintf(b, sizeof b, "%s: made %d tackles, %d for a loss, against your run game", wk, tk, tfl);
+            else snprintf(b, sizeof b, "%s: made %d tackles against your run game", wk, tk);
         } else if (p->pos == 11 && p->rank == 1 && me[RV_RYD] >= 100.0f) {
             e->heat = 8; e->torched = 1;
             snprintf(b, sizeof b, "%s: you ran for %.0f yards through his defense", wk, me[RV_RYD]);
@@ -210,7 +225,7 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
             else snprintf(b, sizeof b, "%s: made %d tackles in coverage", wk, tk);
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_CYD] >= 100.0f || me[RV_CTD] >= 2.0f)) {
             e->heat = 9; e->torched = 1;
-            snprintf(b, sizeof b, "%s: %.0f catches, %.0f yards against his coverage", wk, me[RV_REC], me[RV_CYD]);
+            snprintf(b, sizeof b, "%s: %.0f catch%s, %.0f yards against his coverage", wk, me[RV_REC], me[RV_REC] == 1.0f ? "" : "es", me[RV_CYD]);
         }
     } else if ((g == W_DL || g == W_LB || g == W_DB) && !def) {
         float big = 0;
@@ -289,8 +304,7 @@ static void rv_make_goals(int idx, int sw, int team)
     const RvRival *r = &s_rv.r[idx];
     int g = my_group(), pg = w_group((unsigned)(r->pos > 16 ? 16 : r->pos)), def = pg == W_DL || pg == W_LB || pg == W_DB;
     char who[40];
-    const char *sp = strrchr(r->name, ' ');
-    snprintf(who, sizeof who, "%s", sp ? sp + 1 : r->name);
+    rv_surname(r->name, who, sizeof who);
     s_rv.ngoal = 0; s_rv.goal_sw = sw; s_rv.goal_team = team;
     if (g == W_QB && def) { rv_goal(r->key, RV_G_NO_SACKS, 0, 3, "No sacks by %s", who); rv_goal(r->key, RV_G_NO_PICKS, 0, 2, "No picks by %s", who); }
     else if (g == W_RB && def) { rv_goal(r->key, RV_G_RUSH_YDS, 100, 3, "%.0s100 rushing yards vs his defense", who); rv_goal(r->key, RV_G_NO_TFL, 0, 2, "%s gets no stop behind the line", who); }
@@ -389,6 +403,11 @@ static void rivals_final(int side, int my_result)
     int team, i, got = 0;
     float me[RV_NSTAT];
     if (!rv_ready()) return;
+    {   /* tests only: NFL2K5_MC_RIVALS_TEST_NO_FINAL=1 ignores the final whistle, so the game is counted
+         * the way a game that was not seen is: from the season stats on the home */
+        const char *nf = getenv("NFL2K5_MC_RIVALS_TEST_NO_FINAL");
+        if (nf && *nf == '1') { RV_LOG("final whistle ignored (NFL2K5_MC_RIVALS_TEST_NO_FINAL): the season stats will count it\n"); return; }
+    }
     opp_slot = MEM32(side ? 0x00E5FE6Cu : 0x00E5FE68u);
     team = grid_index_of(opp_slot);
     if (team < 0 || t < 0x10000u || t >= 0x04000000u) { RV_LOG("final whistle: no opponent team (slot %08X, list %08X)\n", opp_slot, t); return; }
@@ -759,8 +778,12 @@ static void rivals_hub_text(void)
     char b[STR_CHARS];
     const char *sp;
     if (s_rvt.rival < 0 || s_rvt.rival >= s_rv.n || !s_rv_w) return;
-    sp = strrchr(s_rv.r[s_rvt.rival].name, ' ');
-    snprintf(b, sizeof b, "RIVALRY GAME  vs %s", sp ? sp + 1 : s_rv.r[s_rvt.rival].name);
+    {
+        char sn[40];
+        rv_surname(s_rv.r[s_rvt.rival].name, sn, sizeof sn);
+        snprintf(b, sizeof b, "RIVALRY GAME  vs %s", sn);
+    }
+    (void)sp;
     h_put(s_rv_w, b);
     text(s_rv_w, 0, 503.0f, 36.0f, 0xFFFFD040u);
 }
