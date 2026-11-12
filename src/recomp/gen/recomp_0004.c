@@ -4964,6 +4964,8 @@ loc_000899AE: ;
     if (TEST_NZ(_fa, _fb)) goto loc_00089977; /* jne: not equal / not zero */
 
 loc_000899B4: ;
+    /* NFL2K5-GENPATCH:USER_PLAYER_NONE */
+    { extern int nfl2k5_no_user_player(uint32_t); if (nfl2k5_no_user_player(esi)) goto loc_00089A83; }
     esi = MEM32(esi + 0x38);
     edx = MEM32(esi + 4);
     _fa = (uint32_t)(edx) & 0xFFFFFFFFu; _fb = (uint32_t)(edx) & 0xFFFFFFFFu;

@@ -4,6 +4,7 @@
  * NFL2K5_WALK_DIAG; the gen patches WALK_DIAG_ENTER / WALK_DIAG_STEP call in. */
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <windows.h>
 #include "xbox_memory_layout.h"
 #include "recomp_funcs.h"
@@ -59,4 +60,50 @@ void nfl2k5_walk_step(uint32_t ecx)
         fprintf(stderr, "[WALK] esi block:%s\n", buf);
     }
     fflush(stderr);
+}
+
+/* sub_00089930 (reached from a match-update command, sub_000DBC10 case via sub_00067F80) looks for
+ * the pad-controlled player among the active ones on the list [0xE60268] (next +0x30, +0x48 = 0
+ * active, [[+0x0C]] = pad) and then walks the OTHER team ([player+0x38] + 4, next +0x34) for the
+ * nearest one. With no pad-controlled player on the field -- SOFTDRINK MyCareer while the
+ * career player is off the field, simulated CPU-vs-CPU -- the search ends with esi = 0 and the
+ * game reads [0x38] and [[0x38] + 4]: guest page 0, which is not mapped on the Xbox and here
+ * holds whatever is there. In MyCareer test games that ran into memory filled 0x86 and crashed
+ * (0x868686CE, 2026-11-12). The gen patch USER_PLAYER_NONE asks here first: with no such player
+ * (or a team list that is not memory) the function returns without picking anyone, as it does
+ * when the other team has nobody active. */
+static int up_ok(uint32_t a) { return a >= 0x10000u && a < 0x08000000u; }
+
+int nfl2k5_no_user_player(uint32_t esi)
+{
+    static unsigned n_none, n_bad;
+    static int trapped = -1;
+    uint32_t t = 0;
+    if (esi && up_ok(esi)) {
+        t = MEM32(esi + 0x38u);
+        if (up_ok(t) && (MEM32(t + 4u) == 0 || up_ok(MEM32(t + 4u)))) return 0;
+        if (++n_bad <= 8 || n_bad % 1000 == 0)
+            fprintf(stderr, "[USERPLAYER] sub_00089930: player %08X has no usable team list (team %08X, first %08X), skipped (%u)\n",
+                    esi, t, up_ok(t) ? MEM32(t + 4u) : 0u, n_bad);
+        return 1;
+    }
+    if (++n_none <= 8 || n_none % 1000 == 0) {
+        uint32_t p = MEM32(0x00E60268u);
+        int k, active = 0;
+        char buf[400];
+        size_t o = 0;
+        buf[0] = 0;
+        for (k = 0; k < 64 && up_ok(p); k++, p = MEM32(p + 0x30u)) {
+            if (MEM32(p + 0x48u)) continue;
+            active++;
+            if (o + 20 < sizeof buf && up_ok(MEM32(p + 0x0Cu)))
+                o += (size_t)snprintf(buf + o, sizeof buf - o, " %X:%d", p & 0xFFFFu, (int32_t)MEM32(MEM32(p + 0x0Cu)));
+        }
+        if (trapped < 0) trapped = getenv("RECOMP_TRAP_NULL") != NULL;   /* page 0 faults then: [0x38] not read */
+        fprintf(stderr, "[USERPLAYER] sub_00089930: no pad-controlled player on the field (%d active; node:pad%s), "
+                "match flow %u state %u, [0x38] = %08X -> skipped (%u)\n",
+                active, buf, MEM32(0x00E602B8u), MEM32(0x00B616C0u), trapped ? 0u : MEM32(0x38u), n_none);
+        fflush(stderr);
+    }
+    return 1;
 }

@@ -1065,6 +1065,14 @@ PATCHES = [
     ("WALK_DIAG_STEP", "sub_000561F0", "loc_000561F3: ;", "after", """\
     { extern int nfl2k5_walk_diag_on; extern void nfl2k5_walk_step(uint32_t); if (nfl2k5_walk_diag_on) nfl2k5_walk_step(ecx); }
 """),
+    # sub_00089930 finds the pad-controlled active player and then the nearest
+    # player of the other team ([esi+0x38]+4). With nobody pad-controlled on the
+    # field (SOFTDRINK MyCareer, the career player off the field) esi is 0 and
+    # the game read guest page 0 ([0x38]) -- a crash in MyCareer games
+    # (0x868686CE, 2026-11-12). src/nfl2k5_walk_diag.c: return without a pick.
+    ("USER_PLAYER_NONE", "sub_00089930", "loc_000899B4: ;", "after", """\
+    { extern int nfl2k5_no_user_player(uint32_t); if (nfl2k5_no_user_player(esi)) goto loc_00089A83; }
+"""),
 ]
 
 

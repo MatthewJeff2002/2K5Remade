@@ -751,9 +751,112 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points);
 static void panel_open(int p);
 #define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
 static void podium_model_stop(void);
+
+/* Diagnostics only (NFL2K5_MC_ACTOR_CHECK=1): the match's player list [0xE60268] (next at +0x30,
+ * the list sub_00089930 walks) is checked on every service, and every game heap set up by
+ * sub_00048640 (which fills the new heap with 0x86) is logged with its callers and the listed
+ * nodes inside it. */
+#define AC_MAX 96
+static int s_ac_on = -1, s_ac_lines;
+static uint32_t s_ac_nodes[AC_MAX], s_ac_bad;
+static int s_ac_n;
+static int ac_ok(uint32_t p) { return p >= 0x10000u && p < 0x07FFFF00u; }
+static int ac_walk(uint32_t *out, int max, uint32_t *bad, uint32_t *bad_prev)
+{
+    uint32_t n = MEM32(0x00E60268u), prev = 0;
+    int k = 0;
+    *bad = 0; *bad_prev = 0;
+    while (n && k < max) {
+        if (!ac_ok(n) || MEM32(n + 0x30u) == 0x86868686u || MEM32(n + 0x48u) == 0x86868686u) { *bad = n; *bad_prev = prev; break; }
+        out[k++] = n;
+        prev = n;
+        n = MEM32(n + 0x30u);
+    }
+    return k;
+}
+static void ac_stack(void)
+{
+    uint32_t o;
+    int k = 0;
+    fprintf(stderr, "[ACTCHK]   guest stack:");
+    for (o = 0; o < 0x600u && k < 40; o += 4) {
+        uint32_t v = MEM32(g_esp + o);
+        if ((v >= 0x00011000u && v < 0x004E0000u) || (v >= 0x014B0000u && v < 0x01510000u)) { fprintf(stderr, " +%X:%08X", o, v); k++; }
+    }
+    fprintf(stderr, "\n");
+}
+static void ac_state(void)
+{
+    fprintf(stderr, "flow %u play state %u mode %u quarter %u qlen %u", MEM32(FLOWS), MEM32(0x00B616C0u),
+            MEM32(0x00E5FF80u), MEM32(0x00E602C4u), MEM32(0x00E6000Cu));
+}
+static uint32_t ac_heap_init(void)
+{
+    uint32_t start = g_edx, size = MEM32(g_esp + 4u), lo = (start + 0x7Fu) & ~0x7Fu, hi = lo + ((start - lo + size) & ~0x7Fu);
+    uint32_t nodes[AC_MAX], bad, bp;
+    int n = ac_walk(nodes, AC_MAX, &bad, &bp), k, in = 0;
+    for (k = 0; k < n; k++) if (nodes[k] >= lo && nodes[k] < hi) in++;
+    if (s_ac_lines < 400 || in) {
+        s_ac_lines++;
+        fprintf(stderr, "[ACTCHK] heap set up: object %08X area %08X..%08X (%u KB) from %08X; %d of %d listed players inside%s; ",
+                g_ecx, lo, hi, (hi - lo) >> 10, MEM32(g_esp), in, n, in ? " <-- LIVE PLAYERS WIPED" : "");
+        ac_state(); fprintf(stderr, "\n");
+        ac_stack();
+    }
+    return 0;
+}
+static void ac_install(void)
+{
+    const char *e = getenv("NFL2K5_MC_ACTOR_CHECK");
+    s_ac_on = e && *e == '1';
+    if (!s_ac_on) return;
+    if (g_interp_dirty_bits && 0x00048640u < g_interp_dirty_limit) {
+        g_interp_dirty_bits[0x00048640u >> 3] |= (uint8_t)(1u << (0x00048640u & 7u));   /* interpreted, so the hook sees it */
+        recomp_interp_add_hook(0x00048640u, 0, ac_heap_init);
+        fprintf(stderr, "[ACTCHK] on: heap set-up hook at 00048640, player list check every service\n");
+    } else fprintf(stderr, "[ACTCHK] on: list check only (no interpreter)\n");
+}
+static void ac_service(void)
+{
+    uint32_t nodes[AC_MAX], bad, bp;
+    int n, k, same;
+    if (s_ac_on <= 0) return;
+    n = ac_walk(nodes, AC_MAX, &bad, &bp);
+    same = n == s_ac_n;
+    for (k = 0; same && k < n; k++) same = nodes[k] == s_ac_nodes[k];
+    if (!same && s_ac_lines < 400) {
+        s_ac_lines++;
+        fprintf(stderr, "[ACTCHK] list now %d players (was %d), first %08X last %08X; ", n, s_ac_n, n ? nodes[0] : 0, n ? nodes[n - 1] : 0);
+        ac_state(); fprintf(stderr, "\n");
+    }
+    memcpy(s_ac_nodes, nodes, sizeof nodes); s_ac_n = n;
+    {   /* guest page 0 (null-pointer stores land here; sub_00089930 reads [0x38] with no user player) */
+        static uint32_t page0[1024];
+        static int page0_lines;
+        uint32_t o;
+        for (o = 0; o < 1024u; o++) {
+            uint32_t v = MEM32(o * 4u);
+            if (v == page0[o]) continue;
+            if (page0_lines++ < 60) {
+                fprintf(stderr, "[ACTCHK] page 0: [%03X] %08X -> %08X; ", o * 4u, page0[o], v);
+                ac_state(); fprintf(stderr, "\n");
+            }
+            page0[o] = v;
+        }
+    }
+    if (bad && bad != s_ac_bad) {
+        s_ac_bad = bad;
+        fprintf(stderr, "[ACTCHK] BAD player node %08X after %08X (index %d): +30 %08X +3C %08X +48 %08X; ", bad, bp, n,
+                ac_ok(bad) ? MEM32(bad + 0x30u) : 0, ac_ok(bad) ? MEM32(bad + 0x3Cu) : 0, ac_ok(bad) ? MEM32(bad + 0x48u) : 0);
+        ac_state(); fprintf(stderr, "\n");
+        fflush(stderr);
+    }
+}
+
 void nfl2k5_mc_home_service(void)
 {
     if (!s_h.on) return;
+    ac_service();
 
     {   /* tests only: NFL2K5_MC_HOME_TEST_QUARTER=<minutes> keeps the game's quarter length (0xE6000C,
          * read at match start) short, so a scripted MyCareer game reaches its final whistle */
