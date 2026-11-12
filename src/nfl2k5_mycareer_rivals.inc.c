@@ -141,6 +141,14 @@ static uint32_t rv_locate(const char *key, int *team)
     return 0;
 }
 
+/* a roster team's season totals: pass attempts, carries, interceptions thrown (the title's team accessor) */
+static void rv_team_totals(uint32_t team, float out[3])
+{
+    static const uint8_t sel[3] = { S_ATT, S_CAR, S_INT };
+    int k;
+    for (k = 0; k < 3; k++) { double d = 0; if (team) nfl2k5_guest_team_stat(team, sel[k], 11, &d); out[k] = (float)d; }
+}
+
 /* the opponent's roster in depth order: key, name, position and its rank there */
 static int rv_roster(int team)
 {
@@ -406,7 +414,10 @@ static void rivals_final(int side, int my_result)
     {   /* tests only: NFL2K5_MC_RIVALS_TEST_NO_FINAL=1 ignores the final whistle, so the game is counted
          * the way a game that was not seen is: from the season stats on the home */
         const char *nf = getenv("NFL2K5_MC_RIVALS_TEST_NO_FINAL");
-        if (nf && *nf == '1') { RV_LOG("final whistle ignored (NFL2K5_MC_RIVALS_TEST_NO_FINAL): the season stats will count it\n"); return; }
+        if (nf && (!strcmp(nf, "1") || (nf[0] && nf[1] && GetFileAttributesA(nf) != INVALID_FILE_ATTRIBUTES))) {   /* "1", or a file that exists */
+            RV_LOG("final whistle ignored (NFL2K5_MC_RIVALS_TEST_NO_FINAL): the season stats will count it\n");
+            return;
+        }
     }
     opp_slot = MEM32(side ? 0x00E5FE6Cu : 0x00E5FE68u);
     team = grid_index_of(opp_slot);
@@ -482,7 +493,17 @@ static void rivals_on_home(void)
                 }
                 {   /* no team totals here: the season-stats path trusts only a clear starter's load */
                     RvShare sh;
-                    sh.att = me[RV_ATT] >= 15.0f ? 1.0f : 0.0f; sh.car = me[RV_CAR] >= 10.0f ? 1.0f : 0.0f; sh.all_ints = me[RV_ATT] >= 15.0f;
+                    float tm[3];
+                    rv_team_totals(my, tm);
+                    for (i = 0; i < 3; i++) tm[i] -= s_rv.snap_tm[i];
+                    if (tm[0] > 0.5f || tm[1] > 0.5f) {             /* the team's own season totals moved: a real share */
+                        sh.att = tm[0] > 0.5f ? me[RV_ATT] / tm[0] : 0.0f;
+                        sh.car = tm[1] > 0.5f ? me[RV_CAR] / tm[1] : 0.0f;
+                        sh.all_ints = me[RV_PINT] + 0.01f >= tm[2];
+                    } else {                                          /* no team totals: only a clear starter's load counts */
+                        sh.att = me[RV_ATT] >= 15.0f ? 1.0f : 0.0f; sh.car = me[RV_CAR] >= 10.0f ? 1.0f : 0.0f; sh.all_ints = me[RV_ATT] >= 15.0f;
+                    }
+                    RV_LOG("season stats: team this game %.0f pass attempts, %.0f carries, %.0f interceptions thrown\n", tm[0], tm[1], tm[2]);
                     rv_game(sw0, o0, us > them ? 1 : us < them ? -1 : 0, me, &sh, "season stats");
                 }
             } else RV_LOG("snapshot of week %d is %d weeks old: dropped\n", sw0, week - w0);
@@ -560,6 +581,7 @@ static void rivals_on_home(void)
                 rv_read(s_rvp[i].rec, 11, row->v);
             }
             rv_read(rec, 11, s_rv.snap_me);
+            rv_team_totals(my, s_rv.snap_tm);
             s_rv.snap_sw = sw; s_rv.snap_team = oi;
             RV_LOG("snapshot: week %d vs %s (team %d), %d players' season stats\n", sw, s_rvt.opp, oi, s_rv.nsnap);
         }
@@ -756,7 +778,7 @@ static void rivals_panel_text(void)
         snprintf(b, sizeof b, "Last time: %s", r->last[0] ? r->last : "-");
         tx_wrap(b, 60, 320.0f, 272.0f, 18.0f, 2, 0xFFC0C0C0u);
         if (s_rvt.rival == at) {
-            snprintf(b, sizeof b, "RIVALRY GAME THIS WEEK  (Week %d)", s_rvt.week);
+            { char wl[12]; rv_label(s_rvt.sw, wl, sizeof wl); snprintf(b, sizeof b, "RIVALRY GAME THIS WEEK  (%s)", wl); }
             tx(b, 320.0f, 324.0f, 0xFFFF7070u);
             if (s_rv.ngoal) {
                 snprintf(b, sizeof b, "Goals: %s (+%d)%s%s", s_rv.goal[0].text, s_rv.goal[0].reward, s_rv.ngoal > 1 ? ",  " : "", s_rv.ngoal > 1 ? s_rv.goal[1].text : "");

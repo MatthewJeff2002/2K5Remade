@@ -89,6 +89,7 @@ typedef struct {
     int snap_sw, snap_team, nsnap;
     RvSnapRow snap[RV_SNAP];
     float snap_me[RV_NSTAT];
+    float snap_tm[3];        /* the MyPlayer's team: pass attempts, carries, interceptions thrown */
 } RvState;
 
 /* one game's events against one opposing player, as the glue found them */

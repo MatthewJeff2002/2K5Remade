@@ -94,6 +94,9 @@ void rv_open(RvState *s, const char *path)
             g->reward = atoi(field(&p)); g->result = atoi(field(&p)); cpy(g->text, sizeof g->text, field(&p));
         } else if (!strcmp(line, "snap_at")) {
             s->snap_sw = atoi(field(&p)); s->snap_team = atoi(field(&p));
+        } else if (!strcmp(line, "snap_tm")) {
+            int k;
+            for (k = 0; k < 3 && p && *p; k++) { s->snap_tm[k] = (float)atof(p); p = strchr(p, ','); if (p) p++; }
         } else if ((!strcmp(line, "snap") && s->nsnap < RV_SNAP) || !strcmp(line, "snap_me")) {
             int me = line[4] == '_', k;
             float *dst;
@@ -131,6 +134,7 @@ void rv_save(const RvState *s)
     }
     fprintf(f, "snap_at=%d|%d\n", s->snap_sw, s->snap_team);
     if (s->nsnap) {
+        fprintf(f, "snap_tm=%g,%g,%g\n", s->snap_tm[0], s->snap_tm[1], s->snap_tm[2]);
         fprintf(f, "snap_me=");
         for (k = 0; k < RV_NSTAT; k++) fprintf(f, "%s%g", k ? "," : "", s->snap_me[k]);
         fprintf(f, "\n");
