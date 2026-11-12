@@ -1075,7 +1075,10 @@ static int film_build(void)
     my = my_team(rec, &idx);
     mi = grid_index_of(my);
     if (mi < 0 || week < 0 || week > 21) { fprintf(stderr, "[MCHOME] film: no schedule (team %d, week %d)\n", mi, week); return 0; }
-    for (w = week; w < 21 && oi < 0; w++) if (grid_find(w, mi, &home, &oi) < 0) oi = -1;
+    for (w = week; w < 21 && oi < 0; w++) {             /* the next game not played yet (the league week can lag behind the schedule) */
+        int s = grid_find(w, mi, &home, &oi);
+        if (s < 0 || MEM8(GRID + ((uint32_t)w * 17u + (uint32_t)s) * 8u) == 3) oi = -1;
+    }
     opp = grid_team(oi);
     if (!opp) { fprintf(stderr, "[MCHOME] film: no next opponent from week %d\n", week); return 0; }
     team_label(opp, on, sizeof on);
