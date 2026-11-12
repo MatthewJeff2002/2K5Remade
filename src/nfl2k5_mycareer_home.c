@@ -96,6 +96,8 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define ACT_FAC       11u                  /* a Practice Facility row */
 #define ACT_RIVALS    12u                  /* the computer: the Rivals cards (nfl2k5_mycareer_rivals.inc.c) */
 #define ACT_TEXTS     13u                  /* the phone: Messages (rivalry headlines) */
+#define ACT_ATTIRE    14u                  /* the mirror: what the player wears at the press conference */
+#define MIRROR_ROW_ATTIRE 3
 #define ROWS          7
 #define MH_MIRROR_LOOK  (MH_FN_BASE + 0xC00u)   /* Career Home actions of ours: the mirror's two pages */
 #define MH_MIRROR_ATTR  (MH_FN_BASE + 0xC08u)
@@ -121,7 +123,8 @@ static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS
     { { "Career Status", ACT_STATUS, 0 }, { "Rivals", ACT_RIVALS, 0 }, { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 },
       { "Buy", ACT_BUY, 0 }, { "Furniture Shop", ACT_SHOP, 0 } },
     { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { "Messages", ACT_TEXTS, 0 }, { 0 } },
-    { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 }, { 0 } },
+    { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 },
+      { "Presser: Jersey", ACT_ATTIRE, 0 }, { 0 } },
     { { "Open Practice", ACT_FAC, 0 }, { "Position Training", ACT_FAC, 0 }, { "Film Room", ACT_FAC, 0 }, { "Upgrade Attributes", ACT_FAC, 0 },
       { "Weight Room  (opening soon)", ACT_FAC, 0 } },
     { { 0 } },
@@ -332,6 +335,7 @@ typedef struct {
     int film_week;            /* the week the Film Room quiz was taken (+1; 0 never) */
     int pg_week;              /* the week of the last game the interview/presser covered */
     int upg[28];              /* points bought into each rating (our record of it) */
+    int attire;               /* the press conference: 0 the jersey, 1 the jersey over long sleeves */
 } Career;
 
 static Career s_c;
@@ -386,7 +390,7 @@ static void career_save(void)
     PUTI("coach_trust", s_c.meter[0]); PUTI("chemistry", s_c.meter[1]); PUTI("fan_support", s_c.meter[2]);
     PUTI("happiness", s_c.meter[3]); PUTI("points", s_c.sp); PUTI("points_total", s_c.sp_total);
     PUTI("drill_week", s_c.dweek); PUTI("drill_day", s_c.dday); PUTI("drill_week_earned", s_c.wk_earned);
-    PUTI("film_week", s_c.film_week); PUTI("postgame_week", s_c.pg_week);
+    PUTI("film_week", s_c.film_week); PUTI("postgame_week", s_c.pg_week); PUTI("press_attire", s_c.attire);
     {
         char reps[160] = "", upg[200] = "";
         int i;
@@ -469,6 +473,7 @@ static void career_load(uint32_t rec)
         s_c.dweek = (int)ini_get("drill_week", 0); s_c.dday = (int)ini_get("drill_day", 0);
         s_c.wk_earned = (int)ini_get("drill_week_earned", 0);
         s_c.film_week = (int)ini_get("film_week", 0); s_c.pg_week = (int)ini_get("postgame_week", 0);
+        s_c.attire = ini_get("press_attire", 0) == 1;
         GetPrivateProfileStringA(s_c.key, "drill_reps", "", b, sizeof b, s_ini);
         for (i = 0, q = b; i < 24 && *q; i++) { s_c.reps[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; }
         GetPrivateProfileStringA(s_c.key, "upgrades", "", b, sizeof b, s_ini);
@@ -2588,6 +2593,12 @@ static void lists_refresh(void)
     h_put(s_h.rowlab[SCR_PC][PC_ROW_BUY], b);
 }
 
+/* the mirror's attire row: the choice in its label */
+static void attire_label(void)
+{
+    h_put(s_h.rowlab[SCR_MIRROR][MIRROR_ROW_ATTIRE], s_c.attire ? "Presser: Long Sleeves" : "Presser: Jersey");
+}
+
 static void buy(void)
 {
     char m[32];
@@ -2614,6 +2625,7 @@ static void buy(void)
 static void mh_event(int scr, int msg, uint32_t fsm)
 {
     if (scr == SCR_PRESS) {
+        if (msg < 32 && !(s_press_seen & (1u << msg))) { s_press_seen |= 1u << msg; MH_LOG("press timing: msg %d first at %lu\n", msg, (unsigned long)GetTickCount()); }
         switch (msg) {
         case 4: { int i; s_h.shown = s_h.loaded; s_h.top = SCR_HUB; for (i = 0; i < 4; i++) s_h.pad_prev[i] = MEM32(PAD_WORDS + (uint32_t)i * 0x244u); press_people_start(); break; }
         case 5: s_h.shown = 0; break;
@@ -2642,6 +2654,7 @@ static void mh_event(int scr, int msg, uint32_t fsm)
         int i;
         if (scr != SCR_HUB && scr != SCR_CALL) gcall(sub_0014FCD0, fsm, 0);
         if (scr == SCR_PC) lists_refresh();
+        if (scr == SCR_MIRROR) attire_label();
         if (scr == SCR_DOOR) rivals_door_label();
         s_h.shown = s_h.loaded;
         s_h.top = scr;
@@ -2732,6 +2745,13 @@ static void mh_fn(void)
                 panel_open(act == ACT_STATUS ? P_STATUS : act == ACT_UPGRADE ? P_UPGRADE : act == ACT_RIVALS ? P_RIVALS : P_TEXTS);
             }
             else if (act == ACT_APPEAR || act == ACT_ATTR) { sound(SND_SELECT); leave(act == ACT_ATTR ? MH_MIRROR_ATTR : MH_MIRROR_LOOK); }
+            else if (act == ACT_ATTIRE) {                     /* a toggle: the list stays */
+                s_c.attire = !s_c.attire;
+                career_save();
+                attire_label();
+                sound(SND_SELECT);
+                fprintf(stderr, "[MCHOME] press conference attire: %s\n", s_c.attire ? "long sleeves" : "jersey");
+            }
             else { sound(SND_SELECT); leave(act); }
         }
     }

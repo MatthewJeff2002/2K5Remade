@@ -54,6 +54,7 @@ extern int nfl2k5_guest_team_stat(uint32_t team, uint32_t selector, uint32_t sco
 #define ROW_BYTES     0x34u
 #define SND_SELECT    0x00E7FD70u
 #define FONTS         0x00A90ECCu
+#define PRACTICE_TOP  74.0f                /* the bar's top in practice: under the practice strip */
 
 /* SOFTDRINK v0.9 */
 #define SD_MAGIC      0x014BC000u          /* "MCHOMEX1" */
@@ -970,6 +971,10 @@ static uint32_t ih_line(void)
     /* The top-right corner: with an HTML presentation (its own scorebug) the bar takes the corner
      * bug's place and tells the package to clear it; with the native ESPN top bar it sits below. */
     s.top = nfl2k5_scorebug_native_hidden() ? 8.0f : 36.0f;
+    /* Practice (match mode [0xE5FF80] 0..3) has its own top strip: the two teams' bars and the last
+     * play's result box ("4 yd Run") across the top right, drawn after this overlay, so a bar at the
+     * usual height was hidden under it except its right end (the "QB" tag and half of GRADE). Below it. */
+    if (MEM32(0x00E5FF80u) < 4u) s.top = PRACTICE_TOP;
     nfl2k5_presentation_corner_claim();
     /* Full width: the right edge where the SNF bug's is, 64 of 1920 px in (27 units at 1.6 px). */
     s.margin = s.fullcam ? 27.0f : 12.0f;
