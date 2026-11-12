@@ -232,15 +232,24 @@ int rv_meeting(RvState *s, RvRival *r, int his_result, const RvEvent *e, int sw)
 void rv_decay(RvState *s, int sw)
 {
     int w = weeks_between(s->last_sw, sw), i;
-    if (sw < s->last_sw) {
-        /* the week went back: the preseason ended (SOFTDRINK MyCareer numbers the regular season's
-         * weeks from 0 again; the preseason is at most four weeks), or a new season began (the year
-         * field may not move): an off-season of cooling. Either way the weeks counted before are
-         * free again. */
-        w = s->last_sw % 100 >= 50 ? 1 : 8;              /* preseason (+50) -> regular season: one week */
+    if (sw < s->last_sw && s->last_sw % 100 >= 50 && sw % 100 < 50) {
+        /* the preseason ended: SOFTDRINK MyCareer numbers the regular season's weeks from 0 again
+         * (preseason weeks are +50 here). One week of cooling; the weeks counted before are free. */
+        w = 1;
         s->ndone = 0;
         s->nsnap = 0; s->snap_sw = 0; s->snap_team = -1;
         s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1;
+    } else if (sw < s->last_sw) {
+        /* an earlier save of the career was loaded (a new season goes up: regular season -> the next
+         * preseason, +50). The rivals keep what they remember, like the career's meters do; the games
+         * from this week on can be counted again when they are replayed. No cooling. */
+        int k, j;
+        for (k = j = 0; k < s->ndone; k++) if (s->done[k] < sw) s->done[j++] = s->done[k];
+        s->ndone = j;
+        if (s->snap_sw >= sw) { s->nsnap = 0; s->snap_sw = 0; s->snap_team = -1; }
+        if (s->goal_sw >= sw) { s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1; }
+        s->last_sw = sw;
+        return;
     } else if (s->last_sw <= 0) { s->last_sw = sw; return; }
     if (w <= 0) return;
     for (i = 0; i < s->n; i++) {
