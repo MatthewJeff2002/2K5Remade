@@ -501,6 +501,10 @@ static void rivals_on_home(void)
             if (r->team >= 0) { rv_news(&s_rv, rv_sw(year, week), "%s is off the %s roster. The grudge waits.", r->name, r->team_name); r->team = -1; r->team_name[0] = 0; }
             continue;
         }
+        if (r->bumps) {                                    /* the rivalry's rating change, as the roster has it now */
+            int pg = w_group((unsigned)(r->pos > 16 ? 16 : r->pos)), a = k_upg[pg][0];
+            if (a >= 0) RV_LOG("roster: %s %s %u (rivalry change %+d), record %08X\n", r->name, k_rating[a], MEM8(pl + 0x36u + (uint32_t)a), r->bumps, pl);
+        }
         if (t != r->team) {
             char tn[48];
             rv_team_name(t, tn, sizeof tn);

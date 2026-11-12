@@ -269,7 +269,7 @@ void rv_rank(RvState *s)
                 r->active = 1;
                 if (!r->mood) r->mood = r->last_dom > 0 ? RV_MOOD_COCKY : RV_MOOD_BITTER;
                 const char *m = r->last, *c = strstr(m, ": ");
-                if (!strncmp(m, "Wk ", 3) && c) m = c + 2;
+                if (c && c - m <= 7 && (!strncmp(m, "Wk ", 3) || !strncmp(m, "Pre ", 4))) m = c + 2;
                 if (!strncmp(m, "you ", 4))
                     rv_news(s, r->last_sw, "New rival: %s (%s). You %s.", r->name, r->team_name[0] ? r->team_name : "free agent", m + 4);
                 else
@@ -342,7 +342,7 @@ int rv_question(const RvState *s, int idx, int sw, RvQuestion *q)
     q->rival = idx;
     {
         const char *m = r->last, *c = strstr(m, ": ");
-        if (!strncmp(m, "Wk ", 3) && c) m = c + 2;          /* "Wk 3: sacked you twice" -> "sacked you twice" */
+        if (c && c - m <= 7 && (!strncmp(m, "Wk ", 3) || !strncmp(m, "Pre ", 4))) m = c + 2;          /* "Wk 3: sacked you twice" -> "sacked you twice" */
         if (r->last_sw == sw && r->last_dom > 0)
             snprintf(q->q, sizeof q->q, "%s %s today%s. Is this getting personal?", r->name, m, r->meetings > 1 ? ", again" : "");
         else if (r->last_sw == sw && r->last_dom < 0)
