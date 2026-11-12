@@ -92,6 +92,22 @@ static void rv_read(uint32_t pl, uint32_t scope, float v[RV_NSTAT])
 
 static void rv_team_name(int idx, char *b, size_t n) { team_label(grid_team(idx), b, n); }
 
+/* SOFTDRINK MyCareer plays its preseason first, in the same schedule grid, then loads the regular
+ * season into it and starts the league week at 0 again. A season week here is rv_sw(year, week),
+ * plus 50 in the preseason, so the two never mix: "Pre 2" and "Wk 2" are different games. The
+ * preseason is told by the schedule: a team has at most five games in it. */
+static int rv_pre;
+static void rv_phase(int mi)
+{
+    int w, n = 0, h, o;
+    for (w = 0; w < 21; w++) if (mi >= 0 && grid_find(w, mi, &h, &o) >= 0) n++;
+    rv_pre = n > 0 && n <= 5;
+}
+static int rv_sw(int year, int w) { return year * 100 + (rv_pre ? 50 : 0) + w; }
+static int rv_gw(int sw) { return (sw % 100) % 50; }                     /* the grid week of a season week */
+static int rv_sw_pre(int sw) { return sw % 100 >= 50; }
+static void rv_label(int sw, char *b, size_t n) { snprintf(b, n, rv_sw_pre(sw) ? "Pre %d" : "Wk %d", rv_gw(sw) + 1); }
+
 /* a player anywhere in the league by key: the record, and his team index */
 static uint32_t rv_locate(const char *key, int *team)
 {
@@ -156,7 +172,7 @@ static void rv_word(char *s, size_t n, const char *w, const char *with)
 }
 
 /* What one opposing player's game meant against the MyPlayer (group g, his stats me). */
-static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, int wk, const char *me_name, const char *opp, RvEvent *e)
+static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, const char *wk, const char *me_name, const char *opp, RvEvent *e)
 {
     const float *d = p->d;
     int pg = w_group((unsigned)(p->pos > 16 ? 16 : p->pos)), def = pg == W_DL || pg == W_LB || pg == W_DB, n;
@@ -167,12 +183,12 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         if (!sh->all_ints || in > (int)(me[RV_PINT] + 0.01f)) in = sh->all_ints ? (int)(me[RV_PINT] + 0.01f) : 0;   /* picks of HIS throws only */
         if (sk > 0 || in > 0) {
             e->heat = 12 * sk + 15 * in; e->dominated = 1;
-            if (sk && in) snprintf(b, sizeof b, "Wk %d: had %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
-            else if (sk) snprintf(b, sizeof b, "Wk %d: sacked you %s", wk, sk == 1 ? "once" : sk == 2 ? "twice" : "three-plus times");
-            else snprintf(b, sizeof b, "Wk %d: picked you off%s", wk, in == 1 ? "" : in == 2 ? " twice" : " three-plus times");
+            if (sk && in) snprintf(b, sizeof b, "%s: had %d sack%s and %d pick%s on you", wk, sk, sk == 1 ? "" : "s", in, in == 1 ? "" : "s");
+            else if (sk) snprintf(b, sizeof b, "%s: sacked you %s", wk, sk == 1 ? "once" : sk == 2 ? "twice" : "three-plus times");
+            else snprintf(b, sizeof b, "%s: picked you off%s", wk, in == 1 ? "" : in == 2 ? " twice" : " three-plus times");
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_PYD] >= 275.0f || me[RV_PTD] >= 3.0f)) {
             e->heat = 8; e->torched = 1;
-            snprintf(b, sizeof b, "Wk %d: you threw for %.0f yards on his secondary", wk, me[RV_PYD]);
+            snprintf(b, sizeof b, "%s: you threw for %.0f yards on his secondary", wk, me[RV_PYD]);
         }
     } else if (g == W_RB && def) {
         int tk = (int)d[RV_TKL], ff = me[RV_FUM] >= 0.5f ? (int)(d[RV_FF] + 0.01f) : 0, tfl = (int)(d[RV_TFL] + 0.01f);
@@ -180,39 +196,39 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         e->heat = 14 * ff + 5 * (tfl >= 2 ? tfl : 0) + (tk >= 7 ? 4 + 2 * (tk - 7) : 0);
         if (e->heat > 0) {
             e->dominated = 1;
-            if (ff) snprintf(b, sizeof b, "Wk %d: forced a fumble, %d tackles", wk, tk);
-            else snprintf(b, sizeof b, "Wk %d: made %d tackles, %d for a loss, against your run game", wk, tk, tfl);
+            if (ff) snprintf(b, sizeof b, "%s: forced a fumble, %d tackles", wk, tk);
+            else snprintf(b, sizeof b, "%s: made %d tackles, %d for a loss, against your run game", wk, tk, tfl);
         } else if (p->pos == 11 && p->rank == 1 && me[RV_RYD] >= 100.0f) {
             e->heat = 8; e->torched = 1;
-            snprintf(b, sizeof b, "Wk %d: you ran for %.0f yards through his defense", wk, me[RV_RYD]);
+            snprintf(b, sizeof b, "%s: you ran for %.0f yards through his defense", wk, me[RV_RYD]);
         }
     } else if ((g == W_WR || g == W_TE) && def) {
         int in = (int)(d[RV_DINT] + 0.01f), tk = (int)d[RV_TKL];
         if (pg == W_DB && (in > 0 || tk >= 6)) {
             e->heat = 12 * in + (tk >= 6 ? 6 : 0); e->dominated = 1;
-            if (in) snprintf(b, sizeof b, "Wk %d: had %d interception%s against your passing game", wk, in, in == 1 ? "" : "s");
-            else snprintf(b, sizeof b, "Wk %d: made %d tackles in coverage", wk, tk);
+            if (in) snprintf(b, sizeof b, "%s: had %d interception%s against your passing game", wk, in, in == 1 ? "" : "s");
+            else snprintf(b, sizeof b, "%s: made %d tackles in coverage", wk, tk);
         } else if (p->pos == 4 && p->rank <= 2 && (me[RV_CYD] >= 100.0f || me[RV_CTD] >= 2.0f)) {
             e->heat = 9; e->torched = 1;
-            snprintf(b, sizeof b, "Wk %d: %.0f catches, %.0f yards against his coverage", wk, me[RV_REC], me[RV_CYD]);
+            snprintf(b, sizeof b, "%s: %.0f catches, %.0f yards against his coverage", wk, me[RV_REC], me[RV_CYD]);
         }
     } else if ((g == W_DL || g == W_LB || g == W_DB) && !def) {
         float big = 0;
-        if (pg == W_QB && (d[RV_PYD] >= 275.0f || d[RV_PTD] >= 3.0f)) { big = d[RV_PYD]; snprintf(b, sizeof b, "Wk %d: carved you up, %.0f yards and %.0f TD passing", wk, d[RV_PYD], d[RV_PTD]); }
-        else if (pg == W_RB && (d[RV_RYD] >= 100.0f || d[RV_RTD] >= 2.0f)) { big = d[RV_RYD]; snprintf(b, sizeof b, "Wk %d: ran for %.0f yards on your defense", wk, d[RV_RYD]); }
-        else if ((pg == W_WR || pg == W_TE) && (d[RV_CYD] >= 100.0f || d[RV_CTD] >= 2.0f)) { big = d[RV_CYD]; snprintf(b, sizeof b, "Wk %d: had %.0f receiving yards on your defense", wk, d[RV_CYD]); }
+        if (pg == W_QB && (d[RV_PYD] >= 275.0f || d[RV_PTD] >= 3.0f)) { big = d[RV_PYD]; snprintf(b, sizeof b, "%s: carved you up, %.0f yards and %.0f TD passing", wk, d[RV_PYD], d[RV_PTD]); }
+        else if (pg == W_RB && (d[RV_RYD] >= 100.0f || d[RV_RTD] >= 2.0f)) { big = d[RV_RYD]; snprintf(b, sizeof b, "%s: ran for %.0f yards on your defense", wk, d[RV_RYD]); }
+        else if ((pg == W_WR || pg == W_TE) && (d[RV_CYD] >= 100.0f || d[RV_CTD] >= 2.0f)) { big = d[RV_CYD]; snprintf(b, sizeof b, "%s: had %.0f receiving yards on your defense", wk, d[RV_CYD]); }
         if (big > 0) { e->heat = 10 + (g == W_DB && pg == W_WR ? 4 : 0); e->dominated = 1; }
         else if (pg == W_QB && p->rank == 1 && (me[RV_SCK] >= 1.0f || me[RV_DINT] >= 1.0f)) {
             int sk = (int)(me[RV_SCK] + 0.01f), in = (int)(me[RV_DINT] + 0.01f);
             e->heat = 10 * sk + 14 * in; e->torched = 1;
-            if (sk && in) snprintf(b, sizeof b, "Wk %d: you sacked him and picked him off", wk);
-            else if (sk) snprintf(b, sizeof b, "Wk %d: you sacked him %s", wk, sk == 1 ? "once" : "more than once");
-            else snprintf(b, sizeof b, "Wk %d: you picked him off", wk);
+            if (sk && in) snprintf(b, sizeof b, "%s: you sacked him and picked him off", wk);
+            else if (sk) snprintf(b, sizeof b, "%s: you sacked him %s", wk, sk == 1 ? "once" : "more than once");
+            else snprintf(b, sizeof b, "%s: you picked him off", wk);
         }
     } else if (g == W_OL && (pg == W_DL || pg == W_LB)) {
         int sk = (int)(d[RV_SCK] + 0.01f), tfl = (int)(d[RV_TFL] + 0.01f);
         e->heat = 12 * sk + (tfl >= 2 ? 5 * tfl : 0);
-        if (e->heat > 0) { e->dominated = 1; snprintf(b, sizeof b, "Wk %d: had %d sack%s through your line", wk, sk, sk == 1 ? "" : "s"); }
+        if (e->heat > 0) { e->dominated = 1; snprintf(b, sizeof b, "%s: had %d sack%s through your line", wk, sk, sk == 1 ? "" : "s"); }
     }
     n = (int)strlen(b);
     (void)n;
@@ -294,9 +310,11 @@ static void rv_make_goals(int idx, int sw, int team)
 static void rv_game(int sw, int team, int my_result, const float *me, const RvShare *sh, const char *src)
 {
     static const char *const outlet[4] = { "Metro Sports Daily", "Gridiron Weekly", "City Sports Radio", "Pro Football Insider" };
-    int g = my_group(), wk = sw % 100 + 1, i, k, hits = 0, my_idx = -1;
+    int g = my_group(), wk = rv_gw(sw) + 1, i, k, hits = 0, my_idx = -1;
+    char wl[12];
     char opp[48], me_name[48] = "";
     uint32_t rec = me_rec();
+    rv_label(sw, wl, sizeof wl);
     if (rv_done(&s_rv, sw)) { RV_LOG("week %d already counted (%s)\n", sw, src); return; }
     rv_team_name(team, opp, sizeof opp);
     if (rec) { char f[32], l[32]; rec_name(rec, 0x10, f, sizeof f); rec_name(rec, 0x14, l, sizeof l); snprintf(me_name, sizeof me_name, "%c. %s", f[0], l); }
@@ -312,10 +330,10 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
         RvEvent e;
         RvRival *r;
         if (!p->have) continue;
-        rv_events(g, p, me, sh, wk, me_name, opp, &e);
+        rv_events(g, p, me, sh, wl, me_name, opp, &e);
         r = rv_find(&s_rv, p->key);
         if (e.heat <= 0 && !r) continue;
-        if (e.heat <= 0) { e.heat = -3; snprintf(e.moment, sizeof e.moment, "Wk %d: a quiet day against you", wk); }
+        if (e.heat <= 0) { e.heat = -3; snprintf(e.moment, sizeof e.moment, "%s: a quiet day against you", wl); }
         r = rv_get(&s_rv, p->key, p->name, RV_KIND_PLAYER, p->pos, team, opp, sw);
         if (!r) continue;
         rv_apply(&s_rv, r, &e, sw);
@@ -403,9 +421,11 @@ static void rivals_final(int side, int my_result)
         int year = (int)(MEM32(0x00E576B8u) & 0xFFFFu), cur = (int)MEM32(0x00E576B4u), w, sw = season_week(), mi = -1, h = 0, o = -1, idx = -1;
         uint32_t my = my_team(me_rec(), &idx);
         mi = grid_index_of(my);
-        if (s_rv.snap_sw && s_rv.snap_team == team && s_rv.snap_sw / 100 == year) sw = s_rv.snap_sw;
+        rv_phase(mi);
+        sw = rv_sw(year, cur);
+        if (s_rv.snap_sw && s_rv.snap_team == team && s_rv.snap_sw / 100 == year && rv_sw_pre(s_rv.snap_sw) == rv_pre) sw = s_rv.snap_sw;
         else if (mi >= 0)
-            for (w = cur; w >= 0 && w >= cur - 1; w--) if (grid_find(w, mi, &h, &o) >= 0 && o == team) { sw = year * 100 + w; break; }
+            for (w = cur; w >= 0 && w >= cur - 1; w--) if (grid_find(w, mi, &h, &o) >= 0 && o == team) { sw = rv_sw(year, w); break; }
         RV_LOG("final whistle: %d of %d opposing match players matched to the %d on the roster; league week now %d, the game's %d\n", got, (int)cnt, s_rvn,
                cur, sw);
         rv_game(sw, team, my_result, me, &s_rvsh, "the match");
@@ -421,10 +441,11 @@ static void rivals_on_home(void)
     my = my_team(rec, &idx);
     mi = grid_index_of(my);
     if (mi < 0 || week < 0 || week > 21) { RV_LOG("home: no schedule (team %d, week %d)\n", mi, week); return; }
-    rv_decay(&s_rv, year * 100 + week);
+    rv_phase(mi);
+    rv_decay(&s_rv, rv_sw(year, week));
     /* the snapshot's game, if the league has played it and the final whistle was not seen */
     if (s_rv.nsnap && s_rv.snap_sw && !rv_done(&s_rv, s_rv.snap_sw)) {
-        int sw0 = s_rv.snap_sw, w0 = sw0 % 100, h0 = 0, o0 = -1, slot = sw0 / 100 == year ? grid_find(w0, mi, &h0, &o0) : -1;
+        int sw0 = s_rv.snap_sw, w0 = rv_gw(sw0), h0 = 0, o0 = -1, slot = sw0 / 100 == year && rv_sw_pre(sw0) == rv_pre ? grid_find(w0, mi, &h0, &o0) : -1;
         if (slot >= 0 && MEM8(GRID + ((uint32_t)w0 * 17u + (uint32_t)slot) * 8u) == 3 && o0 == s_rv.snap_team) {
             if (week - w0 <= 1) {
                 float me[RV_NSTAT];
@@ -448,7 +469,7 @@ static void rivals_on_home(void)
             } else RV_LOG("snapshot of week %d is %d weeks old: dropped\n", sw0, week - w0);
         }
     }
-    if (s_rv.snap_sw && (rv_done(&s_rv, s_rv.snap_sw) || s_rv.snap_sw / 100 != year || s_rv.snap_sw % 100 < week)) {
+    if (s_rv.snap_sw && (rv_done(&s_rv, s_rv.snap_sw) || s_rv.snap_sw / 100 != year || rv_sw_pre(s_rv.snap_sw) != rv_pre || rv_gw(s_rv.snap_sw) < week)) {
         s_rv.nsnap = 0; s_rv.snap_sw = 0; s_rv.snap_team = -1;
     }
     /* trades and signings: where every tracked player is now */
@@ -458,14 +479,14 @@ static void rivals_on_home(void)
         uint32_t pl = r->kind == RV_KIND_PLAYER ? rv_locate(r->key, &t) : 0;
         if (r->kind != RV_KIND_PLAYER) continue;
         if (!pl) {
-            if (r->team >= 0) { rv_news(&s_rv, year * 100 + week, "%s is off the %s roster. The grudge waits.", r->name, r->team_name); r->team = -1; r->team_name[0] = 0; }
+            if (r->team >= 0) { rv_news(&s_rv, rv_sw(year, week), "%s is off the %s roster. The grudge waits.", r->name, r->team_name); r->team = -1; r->team_name[0] = 0; }
             continue;
         }
         if (t != r->team) {
             char tn[48];
             rv_team_name(t, tn, sizeof tn);
-            if (t == mi) { r->mood = RV_MOOD_TEAMMATE; rv_news(&s_rv, year * 100 + week, "%s joins your team. Old rivals, new teammates.", r->name); }
-            else if (r->team >= 0) rv_news(&s_rv, year * 100 + week, "%s moves to the %s. The grudge goes with him.", r->name, tn);
+            if (t == mi) { r->mood = RV_MOOD_TEAMMATE; rv_news(&s_rv, rv_sw(year, week), "%s joins your team. Old rivals, new teammates.", r->name); }
+            else if (r->team >= 0) rv_news(&s_rv, rv_sw(year, week), "%s moves to the %s. The grudge goes with him.", r->name, tn);
             RV_LOG("%s: team %d -> %d (%s)\n", r->name, r->team, t, tn);
             r->team = t;
             snprintf(r->team_name, sizeof r->team_name, "%s", tn);
@@ -481,7 +502,7 @@ static void rivals_on_home(void)
         break;
     }
     if (oi >= 0) {
-        int sw = year * 100 + w;
+        int sw = rv_sw(year, w);
         s_rvt.team = oi; s_rvt.sw = sw; s_rvt.week = w + 1;
         rv_team_name(oi, s_rvt.opp, sizeof s_rvt.opp);
         {   /* tests only: NFL2K5_MC_RIVALS_TEST_SEED=1 makes a starter of the next opponent a rival (heat 30,
@@ -495,9 +516,9 @@ static void rivals_on_home(void)
                     if (s_rvp[i].rank == 1 && (off ? (pg == W_DL || pg == W_LB) : pg == W_QB)) break;
                 }
                 if (i < s_rvn) {
-                    RvRival *r = rv_get(&s_rv, s_rvp[i].key, s_rvp[i].name, RV_KIND_PLAYER, s_rvp[i].pos, oi, s_rvt.opp, year * 100 + week);
+                    RvRival *r = rv_get(&s_rv, s_rvp[i].key, s_rvp[i].name, RV_KIND_PLAYER, s_rvp[i].pos, oi, s_rvt.opp, rv_sw(year, week));
                     if (r) {
-                        r->heat = r->peak = 30; r->last_dom = 1; r->mood = RV_MOOD_COCKY; r->last_sw = year * 100 + week;
+                        r->heat = r->peak = 30; r->last_dom = 1; r->mood = RV_MOOD_COCKY; r->last_sw = rv_sw(year, week);
                         snprintf(r->last, sizeof r->last, "TEST SEED (not from a game)");
                         snprintf(r->best, sizeof r->best, "TEST SEED (not from a game)");
                         rv_rank(&s_rv);
@@ -670,7 +691,7 @@ static void rivals_panel_text(void)
             y = 40;
         }
         for (i = s_rv.nnews - 1; i >= 0 && shown < 7; i--, shown++) {
-            snprintf(b, sizeof b, "Wk %d  %s", s_rv.news[i].sw % 100 + 1, s_rv.news[i].text);
+            { char wl[12]; rv_label(s_rv.news[i].sw, wl, sizeof wl); snprintf(b, sizeof b, "%s  %s", wl, s_rv.news[i].text); }
             tx_wrap(b, 62, 320.0f, 92.0f + (float)y, 18.0f, 2, shown ? 0xFFC0C0C0u : 0xFFFFFFFFu);
             y += 40;
         }

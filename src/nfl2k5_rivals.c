@@ -20,6 +20,7 @@ static void cpy(char *d, size_t n, const char *s)
 static int weeks_between(int a, int b)
 {
     if (a <= 0 || b <= a) return 0;
+    if (a % 100 < 50 && b % 100 >= 50) return 8;            /* regular season -> next preseason */
     if (a / 100 == b / 100) return b - a;
     return (b % 100) + 4;
 }
@@ -232,7 +233,7 @@ void rv_decay(RvState *s, int sw)
          * weeks from 0 again; the preseason is at most four weeks), or a new season began (the year
          * field may not move): an off-season of cooling. Either way the weeks counted before are
          * free again. */
-        w = s->last_sw % 100 <= 4 ? 1 : 8;
+        w = s->last_sw % 100 >= 50 ? 1 : 8;              /* preseason (+50) -> regular season: one week */
         s->ndone = 0;
         s->nsnap = 0; s->snap_sw = 0; s->snap_team = -1;
         s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1;
