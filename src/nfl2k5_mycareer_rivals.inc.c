@@ -51,14 +51,12 @@ static int s_rvn;
 
 static void rv_key_of(uint32_t rec, char *key, size_t n, char *name, size_t nn)
 {
+    /* name and position: the record's other bytes near the birth date change during a season (seen:
+     * a rival "left" his team's roster in week 6 because his key had moved), so they are not used */
     char first[32], last[32];
-    int y, m, d;
     rec_name(rec, 0x10, first, sizeof first);
     rec_name(rec, 0x14, last, sizeof last);
-    m = (MEM8(rec + 0x19) >> 4) & 15;
-    d = MEM8(rec + 0x1A) & 31;
-    y = 1900 + (((MEM8(rec + 0x1A) >> 5) & 7) | ((MEM8(rec + 0x1B) & 15) << 3));
-    snprintf(key, n, "%s %s %d-%d-%d", first, last, y, m, d);
+    snprintf(key, n, "%s %s p%u", first, last, (unsigned)(MEM8(rec + 0x35u) & 31));
     if (name) snprintf(name, nn, "%s %s", first, last);
 }
 
@@ -78,6 +76,15 @@ static int rv_ready(void)
     safe[i] = 0;
     snprintf(path + strlen(path), sizeof path - strlen(path), "\\%s.txt", safe);
     rv_open(&s_rv, path);
+    for (i = 0; i < s_rv.n; i++) {                       /* keys of older files: "First Last y-m-d" -> "First Last pN" */
+        RvRival *r = &s_rv.r[i];
+        char *sp = strrchr(r->key, ' ');
+        if (r->kind == RV_KIND_PLAYER && sp && strchr(sp, '-') && r->name[0]) snprintf(r->key, sizeof r->key, "%s p%d", r->name, r->pos);
+    }
+    for (i = 0; i < s_rv.nsnap; i++) {
+        char *sp = strrchr(s_rv.snap[i].key, ' ');
+        if (sp && strchr(sp, '-')) s_rv.nsnap = 0;           /* an old snapshot: drop it, the next home takes a new one */
+    }
     snprintf(s_rv_for, sizeof s_rv_for, "%s", s_c.key);
     s_rvt.team = s_rvt.rival = -1;
     RV_LOG("career \"%s\": %d tracked, file %s\n", s_c.key, s_rv.n, path);
@@ -525,6 +532,13 @@ static void rivals_on_home(void)
         if (r->bumps) {                                    /* the rivalry's rating change, as the roster has it now */
             int pg = w_group((unsigned)(r->pos > 16 ? 16 : r->pos)), a = k_upg[pg][0];
             if (a >= 0) RV_LOG("roster: %s %s %u (rivalry change %+d), record %08X\n", r->name, k_rating[a], MEM8(pl + 0x36u + (uint32_t)a), r->bumps, pl);
+        }
+        if (r->team < 0) {                                /* back on a roster (or a key that once failed): drop the old "off the roster" line */
+            int k, j;
+            char pre[64];
+            snprintf(pre, sizeof pre, "%s is off the", r->name);
+            for (k = j = 0; k < s_rv.nnews; k++) if (strncmp(s_rv.news[k].text, pre, strlen(pre))) s_rv.news[j++] = s_rv.news[k];
+            s_rv.nnews = j;
         }
         if (t != r->team) {
             char tn[48];
