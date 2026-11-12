@@ -805,11 +805,48 @@ static uint32_t ac_heap_init(void)
     }
     return 0;
 }
+extern ptrdiff_t xbox_GetMemoryOffset(void);
+static uintptr_t s_ac_p0;
+static volatile LONG s_ac_p0_ro, s_ac_p0_hits;
+static LONG WINAPI ac_page0_veh(EXCEPTION_POINTERS *ep)
+{
+    EXCEPTION_RECORD *er = ep->ExceptionRecord;
+    uintptr_t a;
+    DWORD old;
+    if (er->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || er->NumberParameters < 2) return EXCEPTION_CONTINUE_SEARCH;
+    a = (uintptr_t)er->ExceptionInformation[1];
+    if (a < s_ac_p0 || a >= s_ac_p0 + 0x1000u || er->ExceptionInformation[0] != 1) return EXCEPTION_CONTINUE_SEARCH;
+    if (InterlockedIncrement(&s_ac_p0_hits) <= 40) {
+        HMODULE m = NULL;
+        char path[MAX_PATH] = "?";
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)er->ExceptionAddress, &m);
+        if (m) GetModuleFileNameA(m, path, sizeof path);
+        fprintf(stderr, "[ACTCHK] PAGE0 STORE to guest %03X at %s+0x%llX thread %lu; ", (unsigned)(a - s_ac_p0),
+                strrchr(path, '\\') ? strrchr(path, '\\') + 1 : path, (unsigned long long)((uintptr_t)er->ExceptionAddress - (uintptr_t)m),
+                GetCurrentThreadId());
+        ac_state(); fprintf(stderr, "\n");
+        if (g_esp > 0x10000u && g_esp < 0x07FFF000u) ac_stack();
+        fflush(stderr);
+    }
+    VirtualProtect((void *)s_ac_p0, 0x1000, PAGE_READWRITE, &old);
+    s_ac_p0_ro = 0;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
 static void ac_install(void)
 {
     const char *e = getenv("NFL2K5_MC_ACTOR_CHECK");
     s_ac_on = e && *e == '1';
     if (!s_ac_on) return;
+    {   /* NFL2K5_MC_PAGE0_RO=1: guest page 0 read-only; each store into it is logged (host place, thread,
+         * guest stack) by ac_page0_veh, which lets the store through; ac_service protects it again */
+        const char *r = getenv("NFL2K5_MC_PAGE0_RO");
+        DWORD old;
+        if (r && *r == '1') {
+            s_ac_p0 = (uintptr_t)xbox_GetMemoryOffset();
+            AddVectoredExceptionHandler(1, ac_page0_veh);
+            if (VirtualProtect((void *)s_ac_p0, 0x1000, PAGE_READONLY, &old)) { s_ac_p0_ro = 1; fprintf(stderr, "[ACTCHK] guest page 0 is read-only\n"); }
+        }
+    }
     if (g_interp_dirty_bits && 0x00048640u < g_interp_dirty_limit) {
         g_interp_dirty_bits[0x00048640u >> 3] |= (uint8_t)(1u << (0x00048640u & 7u));   /* interpreted, so the hook sees it */
         recomp_interp_add_hook(0x00048640u, 0, ac_heap_init);
@@ -821,6 +858,7 @@ static void ac_service(void)
     uint32_t nodes[AC_MAX], bad, bp;
     int n, k, same;
     if (s_ac_on <= 0) return;
+    if (s_ac_p0 && !s_ac_p0_ro) { DWORD old; if (VirtualProtect((void *)s_ac_p0, 0x1000, PAGE_READONLY, &old)) s_ac_p0_ro = 1; }
     n = ac_walk(nodes, AC_MAX, &bad, &bp);
     same = n == s_ac_n;
     for (k = 0; same && k < n; k++) same = nodes[k] == s_ac_nodes[k];
