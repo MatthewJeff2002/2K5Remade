@@ -37450,6 +37450,8 @@ loc_0003DB9D: ;
 void sub_0003DBC0(void)
 {
     RECOMP_INTERP_GATE(0x0003DBC0u);
+    /* NFL2K5-GENPATCH:SND_STATE_DECL */
+    uint32_t nfl2k5_snd_state = 0;
     int _flags = 0; /* fallback flag var */
     uint32_t _fa = 0, _fb = 0;
     int32_t _fas = 0, _fbs = 0;
@@ -37551,6 +37553,8 @@ loc_0003DC8A: ;
     _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
     _fa = (uint32_t)(MEM32(ebx + 0xA6D864)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
     _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0xA6D864), 1 (32-bit) */
+    /* NFL2K5-GENPATCH:SND_STATE_FIRST */
+    nfl2k5_snd_state = _fa;   /* SND_STATE_ONCE: the state the buffer is picked by */
     eax = ecx;
     if (CMP_NE(_fa, _fb)) goto loc_0003DCCA; /* jne: not equal / not zero */
 
@@ -37833,6 +37837,8 @@ loc_0003DEEF: ;
 
 loc_0003DEF6: ;
     eax = MEM32(ebx + 0xA6D864);
+    /* NFL2K5-GENPATCH:SND_STATE_ONCE */
+    if (eax != nfl2k5_snd_state) { extern uint32_t nfl2k5_snd_state_once(uint32_t, uint32_t, uint32_t, uint32_t); eax = nfl2k5_snd_state_once(ebx, nfl2k5_snd_state, eax, edi); }
     ecx = esp + 0x2C;
     MEM32(esp + 0x1C) = ecx;
     ecx = 0; /* xor self */
@@ -38833,6 +38839,8 @@ loc_0003E7B4: ;
 void sub_0003DC60(void)
 {
     RECOMP_INTERP_GATE(0x0003DC60u);
+    /* NFL2K5-GENPATCH:SND_STATE_DECL_DC60 */
+    uint32_t nfl2k5_snd_state = 0;
     int _flags = 0; /* fallback flag var */
     uint32_t _fa = 0, _fb = 0;
     int32_t _fas = 0, _fbs = 0;
@@ -38871,6 +38879,8 @@ loc_0003DC8A: ;
     _fa = (uint32_t)(ebx) & 0xFFFFFFFFu; _fas = (int32_t)(int32_t)(_fa); /* shift result */
     _fa = (uint32_t)(MEM32(ebx + 0xA6D864)) & 0xFFFFFFFFu; _fb = (uint32_t)(1) & 0xFFFFFFFFu;
     _fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0xA6D864), 1 (32-bit) */
+    /* NFL2K5-GENPATCH:SND_STATE_FIRST_DC60 */
+    nfl2k5_snd_state = _fa;   /* SND_STATE_ONCE: the state the buffer is picked by */
     eax = ecx;
     if (CMP_NE(_fa, _fb)) goto loc_0003DCCA; /* jne: not equal / not zero */
 
@@ -39143,6 +39153,8 @@ loc_0003DEEF: ;
 
 loc_0003DEF6: ;
     eax = MEM32(ebx + 0xA6D864);
+    /* NFL2K5-GENPATCH:SND_STATE_ONCE_DC60 */
+    if (eax != nfl2k5_snd_state) { extern uint32_t nfl2k5_snd_state_once(uint32_t, uint32_t, uint32_t, uint32_t); eax = nfl2k5_snd_state_once(ebx, nfl2k5_snd_state, eax, edi); }
     ecx = esp + 0x2C;
     MEM32(esp + 0x1C) = ecx;
     ecx = 0; /* xor self */

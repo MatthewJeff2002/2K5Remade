@@ -107,3 +107,32 @@ int nfl2k5_no_user_player(uint32_t esi)
     }
     return 1;
 }
+
+/* The game's sound channel update sub_0003DBC0 (gen patch SND_STATE_ONCE) reads
+ * channel i's state [0xA6D864 + i*0xC0] twice: once to pick the channel's
+ * DirectSound buffer (state 1: the 3D buffer at 0xA70980, else the 2D one at
+ * 0xA70880), and again, after several DirectSound calls, to pick what to set
+ * on it (state 1: the 3D parameters, sub_00447B14 -> sub_00446B2E). The update
+ * runs on three guest threads (the main one and the 0x4D810 / 0x359B0 workers,
+ * through the callback pump sub_00038CD0); the state is set by the main thread
+ * (sub_0003D290). A worker that gives the guest CPU up at one of those kernel
+ * calls (the guest lock's preempt point) can come back to a channel the main
+ * thread just turned 3D: the 3D setters then run on the 2D buffer, whose 3D
+ * block is NULL, and store the 3D parameters into guest page 0 (floats like
+ * 500.0 at 0x80..0xA0) -- the stale page-0 values behind the MyCareer
+ * sub_00089930 crash (2026-11-12). The patch keeps the first read for the
+ * whole channel, as the single-core Xbox sees it when nothing runs in
+ * between. Logged here (first 20, then every 500th). */
+uint32_t nfl2k5_snd_state_once(uint32_t ebx, uint32_t first, uint32_t now, uint32_t buffer)
+{
+    static volatile LONG n;
+    LONG k = InterlockedIncrement(&n);
+    if (k <= 20 || k % 500 == 0) {
+        uint32_t ch = ebx / 0xC0u;
+        fprintf(stderr, "[SNDSTATE] sound channel %u state changed %u -> %u during its update (buffer %08X, %s; thread %lu): kept %u (%ld)\n",
+                ch, first, now, buffer,
+                ch < 64u && buffer == MEM32(0x00A70980u + 4u * ch) ? "3D" : ch < 64u && buffer == MEM32(0x00A70880u + 4u * ch) ? "2D" : "?",
+                GetCurrentThreadId(), first, (long)k);
+    }
+    return first;
+}

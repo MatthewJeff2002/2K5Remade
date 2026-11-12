@@ -787,8 +787,8 @@ static void ac_stack(void)
 }
 static void ac_state(void)
 {
-    fprintf(stderr, "flow %u play state %u mode %u quarter %u qlen %u", MEM32(FLOWS), MEM32(0x00B616C0u),
-            MEM32(0x00E5FF80u), MEM32(0x00E602C4u), MEM32(0x00E6000Cu));
+    fprintf(stderr, "flow %u play state %u mode %u quarter %u qlen %u thread %lu", MEM32(FLOWS), MEM32(0x00B616C0u),
+            MEM32(0x00E5FF80u), MEM32(0x00E602C4u), MEM32(0x00E6000Cu), GetCurrentThreadId());
 }
 static uint32_t ac_heap_init(void)
 {
@@ -832,6 +832,83 @@ static LONG WINAPI ac_page0_veh(EXCEPTION_POINTERS *ep)
     s_ac_p0_ro = 0;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+/* The game's sound channels (sub_0003DBC0): 64 DirectSound buffers at 0xA70880 (2D) and 64 created
+ * with DSBCAPS_CTRL3D at 0xA70980 (sub_0003C9D9); channel i's state at 0xA6D864 + i*0xC0. A 3D
+ * buffer's 3D block is [[buffer-0x1C]+0x10]+0xB4 (sub_00448467). Logged when one is missing. */
+static uint32_t ac_snd_blk(uint32_t ib, uint32_t *obj, uint32_t *voice)
+{
+    *obj = ib ? ib - 0x1Cu : 0; *voice = 0;
+    if (!ac_ok(*obj)) return 0;
+    *voice = MEM32(*obj + 0x10u);
+    return ac_ok(*voice) ? MEM32(*voice + 0xB4u) : 0;
+}
+static void ac_snd_scan(const char *why)
+{
+    static uint32_t prev[64], prevb[64];
+    static int lines;
+    int i;
+    for (i = 0; i < 64; i++) {
+        uint32_t ib = MEM32(0x00A70980u + 4u * i), obj, voice, blk = ac_snd_blk(ib, &obj, &voice);
+        if (ib == prev[i] && blk == prevb[i]) continue;
+        if ((!blk || lines < 8) && lines < 200) {
+            lines++;
+            fprintf(stderr, "[ACTCHK] sound 3D channel %d (%s): buffer %08X -> %08X, voice %08X, 3D block %08X; channel state %u; ",
+                    i, why, prev[i], ib, voice, blk, MEM32(0x00A6D864u + 0xC0u * i));
+            ac_state(); fprintf(stderr, "\n");
+        }
+        prev[i] = ib; prevb[i] = blk;
+    }
+}
+static uint32_t ac_snd_set3d(void)
+{
+    static int lines;
+    uint32_t obj = MEM32(g_esp + 4u), voice = ac_ok(obj) ? MEM32(obj + 0x10u) : 0, blk = ac_ok(voice) ? MEM32(voice + 0xB4u) : 0;
+    if (!ac_ok(blk) && lines++ < 30) {
+        int i, ch = -1, ch2 = -1;
+        for (i = 0; i < 64; i++) {
+            if (MEM32(0x00A70980u + 4u * i) == obj + 0x1Cu) ch = i;
+            if (MEM32(0x00A70880u + 4u * i) == obj + 0x1Cu) ch2 = i;
+        }
+        i = ch >= 0 ? ch : ch2;
+        fprintf(stderr, "[ACTCHK] 3D SET on buffer object %08X (3D channel %d, 2D channel %d, state now %u): voice %08X, 3D block %08X, params %08X, thread %lu; ",
+                obj, ch, ch2, i >= 0 ? MEM32(0x00A6D864u + 0xC0u * i) : 0xFFFFFFFFu, voice, blk, MEM32(g_esp + 8u), GetCurrentThreadId());
+        ac_state(); fprintf(stderr, "\n");
+        ac_stack();
+        ac_snd_scan("at the 3D set");
+        fflush(stderr);
+    }
+    return 0;
+}
+/* Which threads run the sound channel update (sub_0003DBC0) and the channel state setter
+ * (sub_0003D290): logged once per new thread, with call counts every 20000 calls.
+ * NFL2K5_MC_SND_CHECK=1 (with NFL2K5_MC_ACTOR_CHECK=1) interprets those functions for the hooks,
+ * so the update then runs WITHOUT the gen patch SND_STATE_ONCE: a diagnostic of the old race only.
+ * First result (2026-11-12): the update runs on the main thread (~64%), the 0x4D810 worker (~21%)
+ * and the 0x359B0 idle-priority worker (~15%); the state is set only by the main thread. */
+typedef struct { const char *name; DWORD tid[8]; long n[8]; long total; } AcThr;
+static AcThr s_thr_upd = { "sound update 0003DBC0" }, s_thr_set = { "channel state set 0003D290" };
+static void ac_thr(AcThr *t)
+{
+    DWORD me = GetCurrentThreadId();
+    int i;
+    for (i = 0; i < 8 && t->tid[i] && t->tid[i] != me; i++) {}
+    if (i < 8 && !t->tid[i]) {
+        t->tid[i] = me;
+        fprintf(stderr, "[ACTCHK] THREAD %lu runs %s (thread %d for it); ", me, t->name, i); ac_state(); fprintf(stderr, "\n");
+    }
+    if (i < 8) t->n[i]++;
+    if (++t->total % 20000 == 0) {
+        fprintf(stderr, "[ACTCHK] %s calls by thread:", t->name);
+        for (i = 0; i < 8 && t->tid[i]; i++) fprintf(stderr, " %lu=%ld", t->tid[i], t->n[i]);
+        fprintf(stderr, "\n");
+    }
+}
+static uint32_t ac_thr_upd(void) { ac_thr(&s_thr_upd); return 0; }
+static uint32_t ac_thr_set(void)
+{
+    ac_thr(&s_thr_set);
+    return 0;
+}
 static void ac_install(void)
 {
     const char *e = getenv("NFL2K5_MC_ACTOR_CHECK");
@@ -851,6 +928,16 @@ static void ac_install(void)
         g_interp_dirty_bits[0x00048640u >> 3] |= (uint8_t)(1u << (0x00048640u & 7u));   /* interpreted, so the hook sees it */
         recomp_interp_add_hook(0x00048640u, 0, ac_heap_init);
         fprintf(stderr, "[ACTCHK] on: heap set-up hook at 00048640, player list check every service\n");
+        if (getenv("NFL2K5_MC_SND_CHECK") && *getenv("NFL2K5_MC_SND_CHECK") == '1') {
+            g_interp_dirty_bits[0x00446B2Eu >> 3] |= (uint8_t)(1u << (0x00446B2Eu & 7u));
+            recomp_interp_add_hook(0x00446B2Eu, 0, ac_snd_set3d);
+            g_interp_dirty_bits[0x0003D290u >> 3] |= (uint8_t)(1u << (0x0003D290u & 7u));
+            recomp_interp_add_hook(0x0003D290u, 0, ac_thr_set);
+            g_interp_dirty_bits[0x0003DBC0u >> 3] |= (uint8_t)(1u << (0x0003DBC0u & 7u));
+            recomp_interp_add_hook(0x0003DBC0u, 0, ac_thr_upd);
+            fprintf(stderr, "[ACTCHK] sound check: 3D set hook at 00446B2E, thread hooks at 0003D290 / 0003DBC0\n");
+            ac_snd_scan("install");
+        }
     } else fprintf(stderr, "[ACTCHK] on: list check only (no interpreter)\n");
 }
 static void ac_service(void)
@@ -868,6 +955,7 @@ static void ac_service(void)
         ac_state(); fprintf(stderr, "\n");
     }
     memcpy(s_ac_nodes, nodes, sizeof nodes); s_ac_n = n;
+    ac_snd_scan("service");
     {   /* guest page 0 (null-pointer stores land here; sub_00089930 reads [0x38] with no user player) */
         static uint32_t page0[1024];
         static int page0_lines;

@@ -1073,6 +1073,27 @@ PATCHES = [
     ("USER_PLAYER_NONE", "sub_00089930", "loc_000899B4: ;", "after", """\
     { extern int nfl2k5_no_user_player(uint32_t); if (nfl2k5_no_user_player(esi)) goto loc_00089A83; }
 """),
+    # sub_0003DBC0 reads a sound channel's state twice (buffer choice at 0x3DC8A,
+    # parameter choice at 0x3DEF6) with DirectSound kernel calls in between; a
+    # worker thread running the update can lose the guest CPU there while the
+    # main thread turns the channel 3D, and then sets 3D parameters on the 2D
+    # buffer: stores through its NULL 3D block into guest page 0 (2026-11-12,
+    # the stale [0x38] behind the MyCareer sub_00089930 crash). Keep the first
+    # read for the channel (src/nfl2k5_walk_diag.c, logged as [SNDSTATE]). The
+    # loop body is also seeded as sub_0003DC60 (entered from sub_0003E692 /
+    # sub_0003E752), so both copies carry the patch.
+    ("SND_STATE_DECL", "sub_0003DBC0", "RECOMP_INTERP_GATE(0x0003DBC0u);", "after", """    uint32_t nfl2k5_snd_state = 0;
+"""),
+    ("SND_STATE_FIRST", "sub_0003DBC0", "_fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0xA6D864), 1 (32-bit) */", "after", """    nfl2k5_snd_state = _fa;   /* SND_STATE_ONCE: the state the buffer is picked by */
+"""),
+    ("SND_STATE_ONCE", "sub_0003DBC0", "eax = MEM32(ebx + 0xA6D864);", "after", """    if (eax != nfl2k5_snd_state) { extern uint32_t nfl2k5_snd_state_once(uint32_t, uint32_t, uint32_t, uint32_t); eax = nfl2k5_snd_state_once(ebx, nfl2k5_snd_state, eax, edi); }
+"""),
+    ("SND_STATE_DECL_DC60", "sub_0003DC60", "RECOMP_INTERP_GATE(0x0003DC60u);", "after", """    uint32_t nfl2k5_snd_state = 0;
+"""),
+    ("SND_STATE_FIRST_DC60", "sub_0003DC60", "_fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0xA6D864), 1 (32-bit) */", "after", """    nfl2k5_snd_state = _fa;   /* SND_STATE_ONCE: the state the buffer is picked by */
+"""),
+    ("SND_STATE_ONCE_DC60", "sub_0003DC60", "eax = MEM32(ebx + 0xA6D864);", "after", """    if (eax != nfl2k5_snd_state) { extern uint32_t nfl2k5_snd_state_once(uint32_t, uint32_t, uint32_t, uint32_t); eax = nfl2k5_snd_state_once(ebx, nfl2k5_snd_state, eax, edi); }
+"""),
 ]
 
 
