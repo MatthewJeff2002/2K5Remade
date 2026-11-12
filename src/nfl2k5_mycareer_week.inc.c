@@ -2415,7 +2415,7 @@ static void panel_text(void)
         n = drills_for(g, list, 8);
         snprintf(b, sizeof b, "POSITION TRAINING   %s", k_group_name[g]);
         tx(b, 320.0f, 56.0f, 0xFFFFD040u);
-        snprintf(b, sizeof b, "%s practice   Points %d   Week %d / %d", k_day[s_c.dday > DAYS ? DAYS : s_c.dday], s_c.sp, s_c.wk_earned, WEEK_CAP);
+        snprintf(b, sizeof b, "%s practice   Points %d   This week %d / %d", k_day[s_c.dday > DAYS ? DAYS : s_c.dday], s_c.sp, s_c.wk_earned, WEEK_CAP);
         tx(b, 320.0f, 80.0f, 0xFFC0C0C0u);
         for (i = 0; i < n; i++) {
             const Drill *d = &k_drills[list[i]];
@@ -2443,7 +2443,7 @@ static void panel_text(void)
         tx(b, 320.0f, 96.0f, 0xFFFFFFFFu);
         for (i = 0; i < s_w.nlog; i++) tx(s_w.log[i], 320.0f, 130.0f + 26.0f * (float)i, 0xFFC0C0C0u);
         if (!s_w.attempts) tx(s_w.snaps ? "Finish five snaps for an attempt to count." : "No snaps run: nothing scored.", 320.0f, 140.0f, 0xFF909090u);
-        snprintf(b, sizeof b, "Earned %d point%s   You have %d   Week %d / %d", s_w.earned, s_w.earned == 1 ? "" : "s", s_c.sp, s_c.wk_earned, WEEK_CAP);
+        snprintf(b, sizeof b, "Earned %d point%s   You have %d   This week %d / %d", s_w.earned, s_w.earned == 1 ? "" : "s", s_c.sp, s_c.wk_earned, WEEK_CAP);
         tx(b, 320.0f, 310.0f, 0xFF80FF80u);
         tx("Spend them: Upgrade Attributes (Mirror or Facility)", 320.0f, 340.0f, 0xFF909090u);
         tx("|CROSS| Continue", 320.0f, 380.0f, 0xFFC0C0C0u);

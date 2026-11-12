@@ -997,6 +997,7 @@ static uint32_t ih_line(void)
         char a[96], b2[96];
         if (nfl2k5_mc_home_drill_line(a, sizeof a, b2, sizeof b2)) {
             float L = 640.0f - s.right + (s.fullcam ? 27.0f : 12.0f) - s.shift, T = s.top, W = 300.0f;
+            if (L < 2.0f) L = 2.0f;     /* the game's text is culled left of x 0: the first letters went ("NAP 1/5") */
             rect(L + 3.0f, T + 3.0f, W, 40.0f, 0x70000000u);
             rrect(L, T, W, 17.0f, 0, 0xFF1A5AD0u, 0xFF0D2E8Eu, 0);
             rect(L, T + 17.0f, W, 1.5f, 0xFFF2C200u);
