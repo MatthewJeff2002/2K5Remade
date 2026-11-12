@@ -132,19 +132,24 @@ static void rv_label(int sw, char *b, size_t n) { snprintf(b, n, rv_sw_pre(sw) ?
 /* a player anywhere in the league by key: the record, and his team index */
 static uint32_t rv_locate(const char *key, int *team)
 {
-    int i;
-    char k[72];
-    for (i = 0; i < 34; i++) {
-        uint32_t t = grid_team(i), cnt, j;
-        if (!t) continue;
-        cnt = MEM8(t + 0x11Cu);
-        for (j = 0; j < cnt && j < 65; j++) {
-            uint32_t pl = res_ptr(t + 4u * j);
-            if (!pl) continue;
-            rv_key_of(pl, k, sizeof k, NULL, 0);
-            if (!strcmp(k, key)) { if (team) *team = i; return pl; }
+    /* the exact key (name and position); else the name alone, once, for a player the team moved to
+     * another position (his key is updated by the caller from the record) */
+    int i, pass;
+    char k[72], nm[64];
+    const char *p = strrchr(key, ' ');
+    size_t nl = p && p[1] == 'p' ? (size_t)(p - key) : strlen(key);
+    for (pass = 0; pass < 2; pass++)
+        for (i = 0; i < 34; i++) {
+            uint32_t t = grid_team(i), cnt, j;
+            if (!t) continue;
+            cnt = MEM8(t + 0x11Cu);
+            for (j = 0; j < cnt && j < 65; j++) {
+                uint32_t pl = res_ptr(t + 4u * j);
+                if (!pl) continue;
+                rv_key_of(pl, k, sizeof k, nm, sizeof nm);
+                if (pass == 0 ? !strcmp(k, key) : (strlen(nm) == nl && !strncmp(nm, key, nl))) { if (team) *team = i; return pl; }
+            }
         }
-    }
     return 0;
 }
 
@@ -533,6 +538,7 @@ static void rivals_on_home(void)
             int pg = w_group((unsigned)(r->pos > 16 ? 16 : r->pos)), a = k_upg[pg][0];
             if (a >= 0) RV_LOG("roster: %s %s %u (rivalry change %+d), record %08X\n", r->name, k_rating[a], MEM8(pl + 0x36u + (uint32_t)a), r->bumps, pl);
         }
+        { char nk[72]; rv_key_of(pl, nk, sizeof nk, NULL, 0); if (strcmp(nk, r->key)) { RV_LOG("%s: key %s -> %s (position %d -> %u)\n", r->name, r->key, nk, r->pos, (unsigned)(MEM8(pl + 0x35u) & 31)); snprintf(r->key, sizeof r->key, "%s", nk); r->pos = MEM8(pl + 0x35u) & 31; } }
         if (r->team < 0) {                                /* back on a roster (or a key that once failed): drop the old "off the roster" line */
             int k, j;
             char pre[64];
