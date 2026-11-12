@@ -342,6 +342,11 @@ typedef struct {
     int season;               /* seasons begun since this file first saw the career */
     int tl_at;                /* the place in the season at the last visit */
     int tl_paid;              /* the furthest place on the timeline ever paid */
+    /* the week's record (practice days, drill points and reps, Film Room / post-game done) belongs to
+     * this place on the timeline; every place keeps its own (careers.ini wk_<place>), so a week
+     * replayed from an earlier save finds what it already gave. -1 = not known yet (older files). */
+    int dplace;
+    int dflags;               /* WF_* */
 } Career;
 
 static Career s_c;
@@ -385,6 +390,73 @@ static void ini_path(void)
 }
 
 static void shop_career_changed(void);
+
+/* ---- the week records: one per place on the career's timeline ---------------------------------
+ * careers.ini wk_<place> = drill points earned, practice days used, WF_* flags, the 24 drill reps.
+ * The current week's live copy is s_c.wk_earned / dday / dflags / reps at s_c.dplace. */
+enum { WF_FILM = 1, WF_POSTGAME = 2 };
+typedef struct { int earned, days, flags, reps[24]; } WeekRec;
+
+static int week_rec_get(int place, WeekRec *w)
+{
+    char k[24], b[256];
+    const char *q;
+    int i;
+    memset(w, 0, sizeof *w);
+    if (place < 0 || !s_c.valid) return 0;
+    snprintf(k, sizeof k, "wk_%d", place);
+    GetPrivateProfileStringA(s_c.key, k, "", b, sizeof b, s_ini);
+    if (!b[0]) return 0;
+    w->earned = atoi(b);
+    if ((q = strchr(b, ',')) != NULL) {
+        w->days = atoi(++q);
+        if ((q = strchr(q, ',')) != NULL) {
+            w->flags = atoi(++q);
+            for (i = 0; i < 24 && (q = strchr(q, ',')) != NULL; i++) w->reps[i] = atoi(++q);
+        }
+    }
+    return 1;
+}
+
+static void week_rec_put(int place, const WeekRec *w)
+{
+    char k[24], b[256];
+    int i;
+    if (place < 0 || !s_c.valid) return;
+    snprintf(k, sizeof k, "wk_%d", place);
+    snprintf(b, sizeof b, "%d,%d,%d", w->earned, w->days, w->flags);
+    for (i = 0; i < 24; i++) snprintf(b + strlen(b), sizeof b - strlen(b), ",%d", w->reps[i]);
+    WritePrivateProfileStringA(s_c.key, k, b, s_ini);
+}
+
+static void week_rec_save(void)             /* the current week's live copy into its record */
+{
+    WeekRec w;
+    if (s_c.dplace < 0) return;
+    w.earned = s_c.wk_earned; w.days = s_c.dday; w.flags = s_c.dflags;
+    memcpy(w.reps, s_c.reps, sizeof w.reps);
+    week_rec_put(s_c.dplace, &w);
+}
+
+static int week_flags_at(int place)
+{
+    WeekRec w;
+    if (place < 0) return 0;
+    if (place == s_c.dplace) return s_c.dflags;
+    week_rec_get(place, &w);
+    return w.flags;
+}
+
+static void week_flag_set(int place, int f)
+{
+    WeekRec w;
+    if (place < 0) return;
+    if (place == s_c.dplace) { s_c.dflags |= f; return; }     /* career_save writes it */
+    week_rec_get(place, &w);
+    w.flags |= f;
+    week_rec_put(place, &w);
+}
+
 static void career_save(void)
 {
     char v[64];
@@ -398,6 +470,8 @@ static void career_save(void)
     PUTI("drill_week", s_c.dweek); PUTI("drill_day", s_c.dday); PUTI("drill_week_earned", s_c.wk_earned);
     PUTI("film_week", s_c.film_week); PUTI("postgame_week", s_c.pg_week); PUTI("press_attire", s_c.attire);
     PUTI("season", s_c.season); PUTI("timeline_at", s_c.tl_at); PUTI("timeline_paid", s_c.tl_paid);
+    PUTI("drill_place", s_c.dplace);
+    week_rec_save();
     {
         char reps[160] = "", upg[200] = "";
         int i;
@@ -484,6 +558,8 @@ static void career_load(uint32_t rec)
         s_c.season = (int)ini_get("season", 0);
         s_c.tl_at = (int)ini_get("timeline_at", -1);
         s_c.tl_paid = (int)ini_get("timeline_paid", -1);
+        s_c.dplace = (int)ini_get("drill_place", -1);
+        if (s_c.dplace >= 0) { WeekRec w; week_rec_get(s_c.dplace, &w); s_c.dflags = w.flags; }
         GetPrivateProfileStringA(s_c.key, "drill_reps", "", b, sizeof b, s_ini);
         for (i = 0, q = b; i < 24 && *q; i++) { s_c.reps[i] = atoi(q); q = strchr(q, ','); if (!q) break; q++; }
         GetPrivateProfileStringA(s_c.key, "upgrades", "", b, sizeof b, s_ini);
@@ -504,7 +580,7 @@ static void week_rollover(int from, int to);
 static int week_preseason(uint32_t rec);     /* nfl2k5_mycareer_week.inc.c: 1 preseason, 0 season, -1 unknown */
 static void career_pay(uint32_t rec)
 {
-    int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000, pre, at, now, n = 0;
+    int week = (int)MEM32(0x00E576B4u), salary = (int)MEM16(rec + 0x0Au) * 10000, pre, at, now, n = 0, prev = -1, prev_week = s_c.week, cur;
     s_c.salary = salary;
     if (week < 0 || week > 60) { MH_LOG("pay: week %d out of range\n", week); return; }
     pre = week_preseason(rec);
@@ -518,9 +594,17 @@ static void career_pay(uint32_t rec)
             s_c.season = 0; s_c.tl_paid = s_c.tl_at = (was_pre ? 0 : 100) + s_c.week;
             fprintf(stderr, "[MCHOME] pay: timeline from the old week %d (paid to place %d)\n", s_c.week, s_c.tl_paid);
         }
+        prev = s_c.season * 200 + s_c.tl_at;                       /* the place of the last visit */
         if (at < 100 && s_c.tl_paid - s_c.season * 200 >= 115) {   /* the preseason after a full season */
+            int p;
             s_c.season++;
             fprintf(stderr, "[MCHOME] pay: season %d begins\n", s_c.season + 1);
+            if (s_c.season >= 2)                                    /* week records two seasons back cannot come round again */
+                for (p = (s_c.season - 2) * 200; p < (s_c.season - 1) * 200; p++) {
+                    char k[24];
+                    snprintf(k, sizeof k, "wk_%d", p);
+                    WritePrivateProfileStringA(s_c.key, k, NULL, s_ini);
+                }
         }
         now = s_c.season * 200 + at;
         if (now > s_c.tl_paid) {
@@ -539,7 +623,31 @@ static void career_pay(uint32_t rec)
         week_rollover(week - n, week);
     }
     s_c.week = week;
-    if (s_c.dweek != week) { s_c.dweek = week; s_c.dday = 0; s_c.wk_earned = 0; memset(s_c.reps, 0, sizeof s_c.reps); }
+    /* The week's practice, Film Room and post-game: each place on the timeline keeps its own record,
+     * so a week replayed from an earlier save carries on from what it already gave (its drill points
+     * against the weekly cap, its practice days and reps, the Film Room and post-game done) instead
+     * of starting fresh. */
+    cur = s_c.season * 200 + s_c.tl_at;
+    if (s_c.dplace < 0 && prev >= 0 && s_c.dweek == prev_week) {    /* a file from before the week records: its week was the last visit's */
+        int year = (int)(MEM32(0x00E576B8u) & 0xFFFFu);
+        s_c.dplace = prev;
+        s_c.dflags = s_c.film_week == year * 100 + s_c.dweek + 1 ? WF_FILM : 0;
+        fprintf(stderr, "[MCHOME] week records: the old drill week %d is place %d (earned %d, days %d, film %s)\n", s_c.dweek, prev, s_c.wk_earned,
+                s_c.dday, s_c.dflags & WF_FILM ? "done" : "not done");
+    }
+    if (s_c.dplace != cur) {
+        WeekRec w;
+        int had;
+        week_rec_save();                                            /* the week we leave */
+        had = week_rec_get(cur, &w);
+        s_c.wk_earned = w.earned; s_c.dday = w.days; s_c.dflags = w.flags;
+        memcpy(s_c.reps, w.reps, sizeof s_c.reps);
+        fprintf(stderr, "[MCHOME] week records: place %d -> %d (week %d): %s, drill points %d/%d, practice days %d, film %s, post-game %s\n",
+                s_c.dplace, cur, week, had ? "this week was played before on this timeline" : "a new week", s_c.wk_earned, 30, s_c.dday,
+                s_c.dflags & WF_FILM ? "done" : "open", s_c.dflags & WF_POSTGAME ? "done" : "open");
+        s_c.dplace = cur;
+    }
+    s_c.dweek = week;
     {
         static int gifted;
         const char *g = getenv("NFL2K5_MC_HOME_GIFT");           /* tests only: money to buy with */

@@ -166,6 +166,7 @@ static int upg_cost(int r) { return r < 60 ? 1 : r < 70 ? 2 : r < 80 ? 3 : r < 9
 /* ---- state ------------------------------------------------------------------------------- */
 typedef struct {
     int valid, week, group, us, them, won, home;
+    int place;                     /* the game's place on the career's timeline (its week record); -1 none */
     uint32_t rec;
     double v[NSEL];
     char opp[40], me[40];
@@ -462,11 +463,8 @@ static void week_rollover(int from, int to)
     if (s_c.meter[M_FANS] > 60) endorse = (long long)(s_c.meter[M_FANS] - 60) * 1500 * (to - from);
     if (endorse > 0) s_c.bank += endorse;
     if (s_c.meter[M_TEAM] >= 70) { s_c.sp += to - from; s_c.sp_total += to - from; }
-    for (i = 0; i < 24; i++) s_c.reps[i] = 0;
-    s_c.wk_earned = 0;
-    s_c.dday = 0;
-    s_c.dweek = to;
-    fprintf(stderr, "[MCHOME] week %d -> %d: drills reset, endorsements +$%lld (fans %d), captain bonus %s (chemistry %d), points %d\n",
+    (void)i;          /* the drills start the new week from its own record (career_pay, the week records) */
+    fprintf(stderr, "[MCHOME] week %d -> %d: endorsements +$%lld (fans %d), captain bonus %s (chemistry %d), points %d\n",
             from, to, endorse, s_c.meter[M_FANS], s_c.meter[M_TEAM] >= 70 ? "yes" : "no", s_c.meter[M_TEAM], s_c.sp);
 }
 
@@ -802,7 +800,7 @@ static void week_hub_poll(void)
     s_w.test_open = 0;
     {
                 memset(&s_w.pg, 0, sizeof s_w.pg);
-                s_w.pg.valid = 1; s_w.pg.rec = me_rec(); s_w.pg.week = -5; s_w.pg.group = my_group();
+                s_w.pg.valid = 1; s_w.pg.rec = me_rec(); s_w.pg.week = -5; s_w.pg.place = -1; s_w.pg.group = my_group();
                 s_w.pg.us = 24; s_w.pg.them = 17; s_w.pg.won = 1;
                 s_w.pg.v[0] = 18; s_w.pg.v[1] = 27; s_w.pg.v[2] = 241; s_w.pg.v[3] = 2; s_w.pg.v[4] = 1; s_w.pg.v[5] = 41;
                 snprintf(s_w.pg.opp, sizeof s_w.pg.opp, "Sample Opponents"); snprintf(s_w.pg.me, sizeof s_w.pg.me, "Home");
@@ -850,6 +848,7 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     }
     p->rec = rec;
     p->week = season_week();
+    p->place = s_c.valid ? s_c.dplace : -1;                 /* the week of the home the game was started from */
     p->group = w_group(MEM8(rec + 0x35u) > 16 ? 16 : MEM8(rec + 0x35u));
     p->home = side == 1;
     p->us = (int)(p->home ? home_points : away_points);
@@ -1017,6 +1016,7 @@ static void postgame_answer(int pick)
     int m;
     for (m = 0; m < METERS; m++) { s_w.delta[m] = a->d[pick][m]; s_w.sum[m] += a->d[pick][m]; meter_add(m, a->d[pick][m]); }
     if (a->bonus[pick]) { s_c.sp += a->bonus[pick]; s_c.sp_total += a->bonus[pick]; }
+    week_flag_set(s_w.pg.place, WF_POSTGAME);              /* this game's interview and presser have given their changes */
     if (s_w.panel == P_PRESSER) rivals_presser_answered(s_w.qi, pick);
     career_save();
     call_line(2 + (s_w.panel == P_PRESSER), "answer", a->a[pick]);
@@ -1342,6 +1342,7 @@ static int panel_frame(uint32_t fsm)
                 if (s_w.panel == P_FILM) {
                     int pts = s_w.film_right >= total ? 2 : s_w.film_right * 2 >= total ? 1 : 0;
                     s_c.film_week = season_week() + 1;
+                    s_c.dflags |= WF_FILM;                   /* this week's record: taken (career_save writes it) */
                     s_c.sp += pts; s_c.sp_total += pts;
                     if (pts) meter_add(M_COACH, s_w.film_right >= total ? 3 : 1);
                     career_save();
@@ -2557,7 +2558,7 @@ static void facility_action(uint32_t fsm, int row)
     case 1: sound(SND_SELECT); gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_DRILLS); break;
     case 2:
         sound(SND_SELECT);
-        if (s_c.film_week == season_week() + 1) { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); s_w.done = 1;
+        if (s_c.dplace >= 0 ? (s_c.dflags & WF_FILM) != 0 : s_c.film_week == season_week() + 1) { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); s_w.done = 1;
             snprintf(s_w.msg, sizeof s_w.msg, "You've studied this week's film. Come back after the game."); s_w.nfilm = 1; }
         else { gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]); panel_open(P_FILM); }
         break;
@@ -2619,5 +2620,11 @@ static void week_on_home(void)
                 s_w.attempts, s_w.earned);
         return;
     }
-    if (s_w.pg.valid && s_w.pg.rec == me_rec() && s_c.pg_week != s_w.pg.week + 1) panel_open(P_INTERVIEW);
+    if (s_w.pg.valid && s_w.pg.rec == me_rec() && s_c.pg_week != s_w.pg.week + 1) {
+        if (week_flags_at(s_w.pg.place) & WF_POSTGAME) {     /* a game replayed from an earlier save: its interview was given */
+            fprintf(stderr, "[MCHOME] post-game: this game (place %d) had its interview and press conference on this timeline already: none again\n",
+                    s_w.pg.place);
+            s_w.pg.valid = 0;
+        } else panel_open(P_INTERVIEW);
+    }
 }
