@@ -735,7 +735,7 @@ static void rivals_panel_text(void)
             tx_wrap(b, 62, 320.0f, 90.0f, 18.0f, 2, 0xFFFF9090u);
             y = 40;
         }
-        for (i = s_rv.nnews - 1; i >= 0 && shown < 7; i--, shown++) {
+        for (i = s_rv.nnews - 1; i >= 0 && shown < (s_rvt.rival >= 0 ? 5 : 6); i--, shown++) {
             { char wl[12]; rv_label(s_rv.news[i].sw, wl, sizeof wl); snprintf(b, sizeof b, "%s  %s", wl, s_rv.news[i].text); }
             tx_wrap(b, 62, 320.0f, 92.0f + (float)y, 18.0f, 2, shown ? 0xFFC0C0C0u : 0xFFFFFFFFu);
             y += 40;
@@ -786,7 +786,8 @@ static void rivals_panel_text(void)
                 tx_wrap(b, 64, 320.0f, 344.0f, 16.0f, 2, 0xFFFFFFFFu);
             }
         } else {
-            snprintf(b, sizeof b, "Rivalry rating change: %+d", r->bumps);
+            if (r->bumps) snprintf(b, sizeof b, "Rivalry rating change: %+d", r->bumps);
+            else snprintf(b, sizeof b, "Rivalry rating change: none yet");
             tx(b, 320.0f, 330.0f, 0xFF909090u);
         }
         tx(n > 1 ? "D-pad Next rival   |CROSS| Back" : "|CROSS| Back", 320.0f, 384.0f, 0xFFC0C0C0u);
