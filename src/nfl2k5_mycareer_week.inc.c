@@ -319,6 +319,7 @@ static void team_nick(uint32_t slot, char *b, size_t n)
 }
 
 /* live stats of a player: the title's accessor (scope 0 this match, 11 the season) */
+static int same_player(uint32_t a, uint32_t b);
 static int read_group(uint32_t rec, int group, uint32_t scope, double v[NSEL])
 {
     int i, ok = 1;
@@ -808,6 +809,7 @@ static uint32_t ac_heap_init(void)
 extern ptrdiff_t xbox_GetMemoryOffset(void);
 static uintptr_t s_ac_p0;
 static volatile LONG s_ac_p0_ro, s_ac_p0_hits;
+#ifdef _WIN32   /* NFL2K5_MC_PAGE0_RO (diagnostic) uses Windows exception handling only */
 static LONG WINAPI ac_page0_veh(EXCEPTION_POINTERS *ep)
 {
     EXCEPTION_RECORD *er = ep->ExceptionRecord;
@@ -832,6 +834,7 @@ static LONG WINAPI ac_page0_veh(EXCEPTION_POINTERS *ep)
     s_ac_p0_ro = 0;
     return EXCEPTION_CONTINUE_EXECUTION;
 }
+#endif
 /* The game's sound channels (sub_0003DBC0): 64 DirectSound buffers at 0xA70880 (2D) and 64 created
  * with DSBCAPS_CTRL3D at 0xA70980 (sub_0003C9D9); channel i's state at 0xA6D864 + i*0xC0. A 3D
  * buffer's 3D block is [[buffer-0x1C]+0x10]+0xB4 (sub_00448467). Logged when one is missing. */
@@ -916,6 +919,7 @@ static void ac_install(void)
     if (!s_ac_on) return;
     {   /* NFL2K5_MC_PAGE0_RO=1: guest page 0 read-only; each store into it is logged (host place, thread,
          * guest stack) by ac_page0_veh, which lets the store through; ac_service protects it again */
+#ifdef _WIN32
         const char *r = getenv("NFL2K5_MC_PAGE0_RO");
         DWORD old;
         if (r && *r == '1') {
@@ -923,6 +927,7 @@ static void ac_install(void)
             AddVectoredExceptionHandler(1, ac_page0_veh);
             if (VirtualProtect((void *)s_ac_p0, 0x1000, PAGE_READONLY, &old)) { s_ac_p0_ro = 1; fprintf(stderr, "[ACTCHK] guest page 0 is read-only\n"); }
         }
+#endif
     }
     if (g_interp_dirty_bits && 0x00048640u < g_interp_dirty_limit) {
         g_interp_dirty_bits[0x00048640u >> 3] |= (uint8_t)(1u << (0x00048640u & 7u));   /* interpreted, so the hook sees it */
