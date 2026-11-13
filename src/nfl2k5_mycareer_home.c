@@ -3001,15 +3001,12 @@ void nfl2k5_mc_home_install(void)
     { const char *m = getenv("NFL2K5_MC_HOME_MARKER"); s_h.marker3d = m && !strcmp(m, "3d"); }
     s_h.proj_scale = 320.0f; s_h.proj_xsign = 1.0f;
     { const char *p = getenv("NFL2K5_MC_HOME_PROJ"); if (p) sscanf(p, "%f %f", &s_h.proj_scale, &s_h.proj_xsign); }
-    {   /* the host-drawn apartment on Windows; on Linux and Android its pass (gx through glslang) shows
-     * black in testing (2026-11-07), so there the home is the Crib corner, which the game draws
-     * itself. NFL2K5_MC_HOME_ROOM=host / =crib chooses either anywhere. */
+    {   /* the host-drawn apartment, on every platform (Linux and Android draw it through gx with
+     * glslang; it was only ever "black" in the software-rendered test VMs, where a frame of the
+     * room takes minutes and the hub's fade-in frame stays up meanwhile -- 2026-11-13).
+     * NFL2K5_MC_HOME_ROOM=crib keeps the game-drawn Crib corner instead. */
     const char *h = getenv("NFL2K5_MC_HOME_ROOM");
-#ifdef _WIN32
     s_h.host = !(h && !_stricmp(h, "crib"));
-#else
-    s_h.host = h && !_stricmp(h, "host");
-#endif
 }
     s_h.host_ar = 16.0f / 9.0f * (720.0f / 640.0f) * (448.0f / 480.0f);
     if (s_h.host) room_build_apartment();
