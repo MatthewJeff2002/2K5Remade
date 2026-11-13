@@ -1920,6 +1920,8 @@ static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uin
     return first;
 }
 
+static int press_people(void);
+static int press_seated(void);
 static void stage_build(int kind)
 {
     int i;
@@ -1982,7 +1984,7 @@ static void stage_build(int kind)
             for (c = 0; c < 6; c++) {
                 float x = 2.25f + 1.1f * (float)c, z = 4.0f + 1.25f * (float)r;
                 int taken = ((r * 7 + c * 5) % 4) != 0, asking = r == 1 && c == 1 + (s_w.reporter % 4);
-                if (!taken && !asking) { person(x, z, 1, 0, 0, 0, 0, 0); continue; }  /* an empty chair */
+                if ((!taken && !asking) || (r == 0 && c < press_people() && press_seated())) { person(x, z, 1, 0, 0, 0, 0, 0); continue; }  /* an empty chair (or a teammate's, research) */
                 person(x, z, 1, asking, k_shirt[(n + r) % 6], 0x2A2A30, k_skin[(n * 3 + c) % 4], k_hair[(n + 2 * r) % 4]);
                 n++;
             }
@@ -2088,6 +2090,17 @@ static void podium_model_stop(void)
     g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
     fprintf(stderr, "[MCHOME] podium: the player renderer stopped\n");
 }
+/* The game's camera space is the room's mirrored in x (a look-at from the room's right side showed
+ * the models on its left): with models away from the podium's centre line (research, the teammates
+ * of NFL2K5_MC_HOME_PRESS_PEOPLE, or NFL2K5_MC_HOME_PRESS_FLIPX=1) the room's x goes over negated.
+ * Off by default: the player alone stands on the centre line, where it does not show. */
+static int press_people(void);
+static int press_flip_x(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PRESS_FLIPX"); v = e ? e[0] == '1' : press_people() > 0; }
+    return v;
+}
 static void press_model_camera(int activate)
 {
     int i;
@@ -2097,6 +2110,7 @@ static void press_model_camera(int activate)
         e[i] = (s_stage.eye[i] - P[i]) * MODEL_UNITS;
         a[i] = (s_stage.at[i] - P[i]) * MODEL_UNITS;
     }
+    if (press_flip_x()) { e[0] = -e[0]; a[0] = -a[0]; }
     for (i = 0; i < 3; i++) { MEMF(s_h.eye + (uint32_t)i * 4u) = e[i]; MEMF(s_h.at + (uint32_t)i * 4u) = a[i]; }
     MEMF(s_h.eye + 12u) = 1.0f; MEMF(s_h.at + 12u) = 1.0f;
     PUSH32(g_esp, s_h.at);
@@ -2171,6 +2185,14 @@ static void press_camera(void)
         break;
     }
     e[0] += 0.05f * sinf(t * 0.45f); e[1] += 0.025f * sinf(t * 0.7f); at[0] += 0.03f * sinf(t * 0.37f);
+    {   /* research: NFL2K5_MC_HOME_PRESS_CAM="ex,ey,ez,ax,ay,az,fov" holds one camera (metres, room space) */
+        const char *pc = getenv("NFL2K5_MC_HOME_PRESS_CAM");
+        float v[7];
+        if (pc && sscanf(pc, "%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) {
+            for (k = 0; k < 3; k++) { e[k] = v[k]; at[k] = v[3 + k]; }
+            fov = v[6];
+        }
+    }
     for (k = 0; k < 3; k++) { s_stage.eye[k] = e[k]; s_stage.at[k] = at[k]; }
     s_stage.fov_y = fov;
     if (shot != last) { MH_LOG("press camera: %s\n", shot == SHOT_WIDE ? "wide" : shot == SHOT_REPORTER ? "reporter" : "podium"); last = shot; }
@@ -2230,6 +2252,7 @@ static void week_press_3d(void)
     static int lit;
     if (!s_h.shown || !s_h.room) return;
     for (i = 0; i < 3; i++) { e[i] = (s_stage.eye[i] - P[i]) * MODEL_UNITS; a[i] = (s_stage.at[i] - P[i]) * MODEL_UNITS; }
+    if (press_flip_x()) { e[0] = -e[0]; a[0] = -a[0]; }
     for (i = 0; i < 3; i++) { MEMF(s_h.eye + (uint32_t)i * 4u) = e[i]; MEMF(s_h.at + (uint32_t)i * 4u) = a[i]; }
     MEMF(s_h.eye + 12u) = 1.0f; MEMF(s_h.at + 12u) = 1.0f;
     (void)lit;
@@ -2282,6 +2305,63 @@ static int press_people(void)
 }
 static uint32_t s_people_rec[PRESS_PEOPLE_MAX];
 static int s_people_n;
+/* Research (NFL2K5_MC_HOME_PRESS_SEATED=1, off by default, with NFL2K5_MC_HOME_PRESS_PEOPLE=n): the
+ * teammates sit in the front-row chairs instead of standing in front of them. The page's idle
+ * pose comes out of sub_000DF700 as 25 joint rotations, 16 bytes each (quaternions w x y z, the
+ * clip's channels; the same 25-joint skeleton as SCNE commish01); before the renderer takes the pose
+ * the legs are bent by the edits in NFL2K5_MC_HOME_PRESS_POSE ("joint:axis:degrees,...", axis
+ * x/y/z, each edit q = r * q, or q * r with a leading "P"; NFL2K5_MC_HOME_PRESS_POSE<i> for
+ * teammate i alone) and the model is lowered by NFL2K5_MC_HOME_PRESS_SEAT_DY metres
+ * and moved by NFL2K5_MC_HOME_PRESS_SEAT_DZ metres (+ = toward the chair's back). The pose is
+ * logged once ([MCHOME] seat pose). Stand-ins are not drawn in those chairs. Found by one-joint
+ * edits (2026-11-13): joints 1 / 5 are the thighs (x -60 swings the thigh forward), 2 / 6 the
+ * knees (x +60 bends the shin back), z turns a thigh outward; the default edit seats them. */
+static int press_seated(void)
+{
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PRESS_SEATED"); v = e && e[0] == '1'; }
+    return v;
+}
+static float env_f(const char *name, float def) { const char *e = getenv(name); return e && *e ? (float)atof(e) : def; }
+static void seat_pose(uint32_t buf, int person, int log)
+{
+    char key[48];
+    const char *p;
+    int j, post = 0;
+    snprintf(key, sizeof key, "NFL2K5_MC_HOME_PRESS_POSE%d", person);
+    p = getenv(key);
+    if (!p) p = getenv("NFL2K5_MC_HOME_PRESS_POSE");
+    if (log) {
+        for (j = 0; j < 25; j++) {
+            uint32_t q = buf + (uint32_t)j * 16u;
+            fprintf(stderr, "[MCHOME] seat pose joint %2d: %+.3f %+.3f %+.3f %+.3f\n", j, MEMF(q), MEMF(q + 4u), MEMF(q + 8u), MEMF(q + 12u));
+        }
+    }
+    if (!p) p = "1:x:-90,2:x:90,5:x:-90,6:x:90";
+    if (*p == 'P') { post = 1; p++; }          /* "P..." = each edit q = q * r (the joint's own frame) */
+    while (p && *p) {
+        int jj = atoi(p), ax;
+        const char *c1 = strchr(p, ':'), *c2 = c1 ? strchr(c1 + 1, ':') : NULL;
+        if (!c1 || !c2) break;
+        ax = c1[1] == 'y' ? 2 : c1[1] == 'z' ? 3 : 1;
+        if (jj >= 0 && jj < 25) {
+            /* the clip's quaternions are w x y z (the idle pose's are near 1 0 0 0) */
+            float a = (float)atof(c2 + 1) * 0.0087266463f, r[4] = { cosf(a), 0, 0, 0 }, q[4], o[4], *L, *R;
+            uint32_t qa = buf + (uint32_t)jj * 16u;
+            int k;
+            r[ax] = sinf(a);
+            for (k = 0; k < 4; k++) q[k] = MEMF(qa + 4u * (uint32_t)k);
+            L = post ? q : r; R = post ? r : q;
+            o[0] = L[0] * R[0] - L[1] * R[1] - L[2] * R[2] - L[3] * R[3];
+            o[1] = L[0] * R[1] + L[1] * R[0] + L[2] * R[3] - L[3] * R[2];
+            o[2] = L[0] * R[2] - L[1] * R[3] + L[2] * R[0] + L[3] * R[1];
+            o[3] = L[0] * R[3] + L[1] * R[2] - L[2] * R[1] + L[3] * R[0];
+            for (k = 0; k < 4; k++) MEMF(qa + 4u * (uint32_t)k) = o[k];
+        }
+        p = strchr(c2, ',');
+        if (p) p++;
+    }
+}
 static void press_people_start(void)
 {
     int ti = -1;
@@ -2427,6 +2507,7 @@ static void press_people_draw(void)
         MEM32(0x00CB8B14u) = rec;
         PUSH32(g_esp, buf); PUSH32(g_esp, 0x0051CD70u); PUSH32(g_esp, MEM32(0x00CB882Cu));
         gcall(sub_000DF700, MEM32(0x00CB8828u), 0x01FFFFFFu); g_esp = sp;
+        if (i >= 0 && press_seated() && !on_stage) { static int logged; seat_pose(buf, i, !logged++); }
         gcall(sub_00091890, buf, 0);
         PUSH32(g_esp, MEM32(0x00CB882Cu));
         gcall(sub_000DF2F0, MEM32(0x00CB8828u), 0); g_esp = sp;
@@ -2435,9 +2516,13 @@ static void press_people_draw(void)
         for (k = 0; k < 0x40u; k += 4) MEM32(mtx + k) = 0;
         /* in the page camera's space: centimetres from the player's hips at the podium */
         MEMF(mtx + 0x00u) = facing_room ? 1.0f : -1.0f; MEMF(mtx + 0x14u) = 1.0f; MEMF(mtx + 0x28u) = facing_room ? 1.0f : -1.0f; MEMF(mtx + 0x3Cu) = 1.0f;
-        MEMF(mtx + 0x30u) = (x - PODIUM_X) * MODEL_UNITS;
+        MEMF(mtx + 0x30u) = (press_flip_x() ? PODIUM_X - x : x - PODIUM_X) * MODEL_UNITS;
         MEMF(mtx + 0x34u) = dy + (floor_y - PODIUM_Y) * MODEL_UNITS;
         MEMF(mtx + 0x38u) = (z - PODIUM_Z) * MODEL_UNITS;
+        if (i >= 0 && press_seated() && !on_stage) {
+            MEMF(mtx + 0x34u) += env_f("NFL2K5_MC_HOME_PRESS_SEAT_DY", -0.45f) * MODEL_UNITS;
+            MEMF(mtx + 0x38u) += env_f("NFL2K5_MC_HOME_PRESS_SEAT_DZ", 0.0f) * MODEL_UNITS;
+        }
         PUSH32(g_esp, model); gcall(sub_003CA3D0, buf, 0x19u); g_esp = sp;
         gcall(sub_000918D0, rec, model);
         PUSH32(g_esp, model); gcall(sub_00093800, rec, mtx); g_esp = sp;
