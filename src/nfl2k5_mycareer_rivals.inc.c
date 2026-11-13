@@ -129,7 +129,10 @@ static int rv_gw(int sw) { return (sw % 100) % 50; }                     /* the 
 static int rv_sw_pre(int sw) { return sw % 100 >= 50; }
 static void rv_label(int sw, char *b, size_t n) { snprintf(b, n, rv_sw_pre(sw) ? "Pre %d" : "Wk %d", rv_gw(sw) + 1); }
 
-/* a player anywhere in the league by key: the record, and his team index */
+#define RV_TEAM_FA (-2)                    /* rv_locate's team for a player in free agency */
+static const char *rv_pos_name(int p);
+
+/* a player anywhere in the league by key: the record, and his team index (RV_TEAM_FA: a free agent) */
 static uint32_t rv_locate(const char *key, int *team)
 {
     /* the exact key (name and position); else the name alone, once, for a player the team moved to
@@ -150,7 +153,34 @@ static uint32_t rv_locate(const char *key, int *team)
                 if (pass == 0 ? !strcmp(k, key) : (strlen(nm) == nl && !strncmp(nm, key, nl))) { if (team) *team = i; return pl; }
             }
         }
+    {   /* not on a team: the league's free agents (a cut or released player). The roster object keeps
+         * them as a list: count at +0x38, the list's pointer at +0x3C (relative pointers to records) */
+        uint32_t ro = MEM32(0x00B72918u), n, lst, j;
+        if (ro >= 0x10000u && ro < 0x04000000u && (n = MEM32(ro + 0x38u)) > 0 && n <= 0x9C4u && (lst = res_ptr(ro + 0x3Cu)) != 0)
+            for (pass = 0; pass < 2; pass++)
+                for (j = 0; j < n; j++) {
+                    uint32_t pl = res_ptr(lst + 4u * j);
+                    if (!pl) continue;
+                    rv_key_of(pl, k, sizeof k, nm, sizeof nm);
+                    if (pass == 0 ? !strcmp(k, key) : (strlen(nm) == nl && !strncmp(nm, key, nl))) { if (team) *team = RV_TEAM_FA; return pl; }
+                }
+    }
     return 0;
+}
+
+/* the free-agent list as the game has it now (logged once a career: count and a sample) */
+static void rv_fa_log(void)
+{
+    uint32_t ro = MEM32(0x00B72918u), n = 0, lst = 0, j;
+    char nm[64], k[72], sample[160] = "";
+    if (ro >= 0x10000u && ro < 0x04000000u) { n = MEM32(ro + 0x38u); lst = n <= 0x9C4u ? res_ptr(ro + 0x3Cu) : 0; }
+    for (j = 0; lst && j < n && j < 3; j++) {
+        uint32_t pl = res_ptr(lst + 4u * j);
+        if (!pl) continue;
+        rv_key_of(pl, k, sizeof k, nm, sizeof nm);
+        snprintf(sample + strlen(sample), sizeof sample - strlen(sample), "%s%s (%s)", j ? ", " : "", nm, rv_pos_name(MEM8(pl + 0x35u) & 31));
+    }
+    RV_LOG("free agents: %u in the league's list (%08X), first: %s\n", n, lst, sample[0] ? sample : "-");
 }
 
 /* a roster team's season totals: pass attempts, carries, interceptions thrown (the title's team accessor) */
@@ -480,6 +510,7 @@ static void rivals_on_home(void)
     uint32_t rec = me_rec(), my;
     int idx = -1, mi, week = (int)MEM32(0x00E576B4u), year = (int)(MEM32(0x00E576B8u) & 0xFFFFu), w, home = 0, oi = -1, i;
     if (!rec || !rv_ready()) return;
+    { static int logged_week = -99; if (logged_week != week) { logged_week = week; rv_fa_log(); } }
     my = my_team(rec, &idx);
     mi = grid_index_of(my);
     if (mi < 0 || week < 0 || week > 21) { RV_LOG("home: no schedule (team %d, week %d)\n", mi, week); return; }
@@ -531,7 +562,19 @@ static void rivals_on_home(void)
         uint32_t pl = r->kind == RV_KIND_PLAYER ? rv_locate(r->key, &t) : 0;
         if (r->kind != RV_KIND_PLAYER) continue;
         if (!pl) {
-            if (r->team >= 0) { rv_news(&s_rv, rv_sw(year, week), "%s is off the %s roster. The grudge waits.", r->name, r->team_name); r->team = -1; r->team_name[0] = 0; }
+            if (r->team >= 0 || r->fa) { rv_news(&s_rv, rv_sw(year, week), "%s is off the %s. The grudge waits.", r->name, r->fa ? "free-agent list" : r->team_name); r->team = -1; r->team_name[0] = 0; r->fa = 0; }
+            continue;
+        }
+        if (t == RV_TEAM_FA) {                             /* cut or released: followed in free agency */
+            if (!r->fa) {
+                RV_LOG("%s: team %d (%s) -> free agency, record %08X\n", r->name, r->team, r->team_name, pl);
+                rv_news(&s_rv, rv_sw(year, week), r->team >= 0 ? "%s is cut by the %s. A free agent now; the grudge waits." : "%s is a free agent. The grudge waits.",
+                        r->name, r->team_name);
+                r->fa = 1;
+            }
+            r->team = -1;
+            snprintf(r->team_name, sizeof r->team_name, "Free agent");
+            { char nk[72]; rv_key_of(pl, nk, sizeof nk, NULL, 0); if (strcmp(nk, r->key)) { snprintf(r->key, sizeof r->key, "%s", nk); r->pos = MEM8(pl + 0x35u) & 31; } }
             continue;
         }
         if (r->bumps) {                                    /* the rivalry's rating change, as the roster has it now */
@@ -549,8 +592,11 @@ static void rivals_on_home(void)
         if (t != r->team) {
             char tn[48];
             rv_team_name(t, tn, sizeof tn);
-            if (t == mi) { r->mood = RV_MOOD_TEAMMATE; rv_news(&s_rv, rv_sw(year, week), "%s joins your team. Old rivals, new teammates.", r->name); }
+            if (t == mi) { r->mood = RV_MOOD_TEAMMATE; rv_news(&s_rv, rv_sw(year, week), "%s %s your team. Old rivals, new teammates.", r->name, r->fa ? "signs with" : "joins"); }
+            else if (r->fa) rv_news(&s_rv, rv_sw(year, week), "%s signs with the %s. The grudge goes with him.", r->name, tn);
             else if (r->team >= 0) rv_news(&s_rv, rv_sw(year, week), "%s moves to the %s. The grudge goes with him.", r->name, tn);
+            if (r->fa) RV_LOG("%s: free agency -> team %d (%s)\n", r->name, t, tn);
+            r->fa = 0;
             RV_LOG("%s: team %d -> %d (%s)\n", r->name, r->team, t, tn);
             r->team = t;
             snprintf(r->team_name, sizeof r->team_name, "%s", tn);

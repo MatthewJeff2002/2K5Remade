@@ -82,6 +82,7 @@ void rv_open(RvState *s, const char *path)
             r->mood = atoi(field(&p)); r->streak = atoi(field(&p)); r->bumps = atoi(field(&p)); r->active = atoi(field(&p));
             r->first_sw = atoi(field(&p)); r->last_sw = atoi(field(&p)); r->last_dom = atoi(field(&p)); r->best_val = atoi(field(&p));
             cpy(r->best, sizeof r->best, field(&p)); cpy(r->last, sizeof r->last, field(&p));
+            r->fa = atoi(field(&p));                     /* older files: no field, 0 */
             if (!r->key[0]) s->n--;
         } else if (!strcmp(line, "news") && s->nnews < RV_NEWS) {
             RvNews *n = &s->news[s->nnews++];
@@ -122,9 +123,9 @@ void rv_save(const RvState *s)
     fprintf(f, "\n");
     for (i = 0; i < s->n; i++) {
         const RvRival *r = &s->r[i];
-        fprintf(f, "rival=%s|%s|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s\n", r->key, r->name, r->kind, r->pos, r->team,
+        fprintf(f, "rival=%s|%s|%d|%d|%d|%s|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%s|%s|%d\n", r->key, r->name, r->kind, r->pos, r->team,
                 r->team_name, r->heat, r->peak, r->wins, r->losses, r->ties, r->meetings, r->mood, r->streak, r->bumps, r->active,
-                r->first_sw, r->last_sw, r->last_dom, r->best_val, r->best, r->last);
+                r->first_sw, r->last_sw, r->last_dom, r->best_val, r->best, r->last, r->fa);
     }
     for (i = 0; i < s->nnews; i++) fprintf(f, "news=%d|%s\n", s->news[i].sw, s->news[i].text);
     fprintf(f, "goals=%d|%d\n", s->goal_sw, s->goal_team);
@@ -254,7 +255,9 @@ void rv_decay(RvState *s, int sw)
     if (w <= 0) return;
     for (i = 0; i < s->n; i++) {
         RvRival *r = &s->r[i];
-        int cool = (r->mood == RV_MOOD_TEAMMATE ? 6 : 2) * w;
+        /* an active rival cools slowly enough to last until a rematch (a division rival is met again 6-10
+         * weeks later; at 2 a week a 24-heat rival had cooled off before it); a candidate cools fast */
+        int cool = (r->mood == RV_MOOD_TEAMMATE ? 6 : r->active ? 1 : 2) * w;
         r->heat = clampi(r->heat - cool, 0, RV_MAXHEAT);
     }
     for (i = 0; i < s->n; i++)                              /* candidates gone cold are forgotten */

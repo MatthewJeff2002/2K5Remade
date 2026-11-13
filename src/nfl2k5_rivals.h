@@ -51,6 +51,7 @@ typedef struct {
     int best_val;            /* how big his best moment against you was (heat it gave) */
     char best[100];          /* his best moment against you */
     char last[100];          /* what happened in the last meeting */
+    int fa;                  /* 1: in the league's free agency (cut or released), followed there until he signs */
 } RvRival;
 
 typedef struct {
