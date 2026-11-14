@@ -2771,6 +2771,7 @@ static void buy(void)
 
 #include "nfl2k5_mycareer_week.inc.c"
 #include "nfl2k5_mycareer_rivals.inc.c"
+#include "nfl2k5_mycareer_pick.inc.c"
 
 static void mh_event(int scr, int msg, uint32_t fsm)
 {
@@ -2874,6 +2875,9 @@ static void mh_fn(void)
     if (off < 0x800u) mh_event((int)(off / 0x100u), (int)((off % 0x100u) / 4u), fsm);
     else if (off == 0xC00u || off == 0xC08u) mirror_go(fsm, off == 0xC08u);
     else if (off == 0xC04u) mirror_next(fsm);
+    else if (off == 0xC10u) pick_open(fsm);                              /* MyCareer > Play as a current player */
+    else if (off >= 0xD00u && off < 0xD80u) pick_team(fsm, (int)((off - 0xD00u) / 4u));
+    else if (off >= 0xE00u) pick_player(fsm, (int)((off - 0xE00u) / 4u));
     else {
         int scr = (int)((off - 0x800u) / 0x40u), row = (int)(((off - 0x800u) % 0x40u) / 4u);
         if (scr > 0 && scr < SCREENS && row < ROWS && !s_h.leaving) {
@@ -2926,6 +2930,7 @@ static uint32_t ih_handler(void)
     top = MEM32(fsm + idx * 8u);
     /* Anything covering Career Home (a row's screen, the match): the home comes back after it. */
     if (msg == 5 && top != s_h.header[SCR_HUB]) { s_h.cool = 0; s_h.manual = 0; }
+    if (top == SD_MYCAREER) pick_menu_list(fsm);           /* MyCareer: our row (nfl2k5_mycareer_pick.inc.c) */
     if (top != SD_HOME) return 0;
     if (msg != 6) return 0;
     if (s_h.action) {
@@ -3026,7 +3031,7 @@ void nfl2k5_mc_home_install(void)
     s_h.phone_at[0] = 2560.0f; s_h.phone_at[1] = 8.0f; s_h.phone_at[2] = -1150.0f;
     { const char *p = getenv("NFL2K5_MC_HOME_PHONE_AT"); if (p) sscanf(p, "%f %f %f", &s_h.phone_at[0], &s_h.phone_at[1], &s_h.phone_at[2]); }
     ini_path();
-    s_h.size = 65536u;
+    s_h.size = 0x20000u;
     s_h.mem = xbox_HeapAlloc(s_h.size, 16);
     if (!s_h.mem) return;
     s_h.camobj = h_alloc(0x2C0, 16);
@@ -3140,6 +3145,7 @@ void nfl2k5_mc_home_install(void)
     s_h.w_nophoto = h_wstr("nophoto");
     if (!s_h.mirror_equip_real) { fprintf(stderr, "[MCHOME] off: out of guest memory (%u bytes)\n", s_h.used); return; }
     s_h.on = 1;
+    pick_install();
     ac_install();
     recomp_interp_add_hook(SD_HANDLER, 0, ih_handler);
     if (recomp_interp_dirty(0x000A2910u)) recomp_interp_add_hook(0x000A2910u, 0, ih_game_final);   /* the final whistle */
