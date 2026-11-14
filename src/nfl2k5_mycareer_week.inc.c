@@ -3047,6 +3047,12 @@ static void press_preload(void)
 {
     uint32_t rec = me_rec(), ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp, tbl, team = 0, queued = 0;
     int i, n;
+    {   /* tests / videos: NFL2K5_MC_HOME_REC_SECONDS=n (with NFL2K5_REC=<prefix>) records the press
+         * conference from the fade-out on, the presented frames and the game's mix, to MP4 */
+        extern void xbox_PresentRecord(int seconds);
+        const char *e = getenv("NFL2K5_MC_HOME_REC_SECONDS");
+        if (e && atoi(e) > 0) { xbox_PresentRecord(atoi(e)); fprintf(stderr, "[MCHOME] press: recording %d s\n", atoi(e)); }
+    }
     s_w.press_wait = 0; s_w.press_wait_t = 0.0f; s_w.press_fade_t = 0.0f;
     if (!rec || !week_model_mode()) { press_screen_open(); return; }
     tbl = MEM32(0x00B72918u);
