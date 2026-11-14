@@ -507,7 +507,7 @@ static void rivals_final(int side, int my_result)
         mi = grid_index_of(my);
         rv_phase(mi);
         sw = rv_sw(year, cur);
-        if (s_rv.snap_sw && s_rv.snap_team == team && s_rv.snap_sw / 100 == year && rv_sw_pre(s_rv.snap_sw) == rv_pre) sw = s_rv.snap_sw;
+        if (s_rv.snap_team >= 0 && s_rv.snap_team == team && s_rv.snap_sw / 100 == year && rv_sw_pre(s_rv.snap_sw) == rv_pre) sw = s_rv.snap_sw;
         else if (mi >= 0)
             for (w = cur; w >= 0 && w >= cur - 1; w--) if (grid_find(w, mi, &h, &o) >= 0 && o == team) { sw = rv_sw(year, w); break; }
         RV_LOG("final whistle: %d of %d opposing match players matched to the %d on the roster; league week now %d, the game's %d\n", got, (int)cnt, s_rvn,
@@ -529,7 +529,7 @@ static void rivals_on_home(void)
     rv_phase(mi);
     rv_decay(&s_rv, rv_sw(year, week));
     /* the snapshot's game, if the league has played it and the final whistle was not seen */
-    if (s_rv.nsnap && s_rv.snap_sw && !rv_done(&s_rv, s_rv.snap_sw)) {
+    if (s_rv.nsnap && s_rv.snap_team >= 0 && !rv_done(&s_rv, s_rv.snap_sw)) {
         int sw0 = s_rv.snap_sw, w0 = rv_gw(sw0), h0 = 0, o0 = -1, slot = sw0 / 100 == year && rv_sw_pre(sw0) == rv_pre ? grid_find(w0, mi, &h0, &o0) : -1;
         if (slot >= 0 && MEM8(GRID + ((uint32_t)w0 * 17u + (uint32_t)slot) * 8u) == 3 && o0 == s_rv.snap_team) {
             if (week - w0 <= 1) {
@@ -564,7 +564,7 @@ static void rivals_on_home(void)
             } else RV_LOG("snapshot of week %d is %d weeks old: dropped\n", sw0, week - w0);
         }
     }
-    if (s_rv.snap_sw && (rv_done(&s_rv, s_rv.snap_sw) || s_rv.snap_sw / 100 != year || rv_sw_pre(s_rv.snap_sw) != rv_pre || rv_gw(s_rv.snap_sw) < week)) {
+    if (s_rv.snap_team >= 0 && (rv_done(&s_rv, s_rv.snap_sw) || s_rv.snap_sw / 100 != year || rv_sw_pre(s_rv.snap_sw) != rv_pre || rv_gw(s_rv.snap_sw) < week)) {
         s_rv.nsnap = 0; s_rv.snap_sw = 0; s_rv.snap_team = -1;
     }
     /* trades and signings: where every tracked player is now */

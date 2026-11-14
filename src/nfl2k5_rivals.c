@@ -19,7 +19,7 @@ static void cpy(char *d, size_t n, const char *s)
 /* season weeks between a and b (b later); a new season counts its weeks plus a short off-season */
 static int weeks_between(int a, int b)
 {
-    if (a <= 0 || b <= a) return 0;
+    if (a < 0 || b <= a) return 0;
     if (a % 100 < 50 && b % 100 >= 50) return 8;            /* regular season -> next preseason */
     if (a / 100 == b / 100) return b - a;
     return (b % 100) + 4;
@@ -254,7 +254,7 @@ void rv_decay(RvState *s, int sw)
         if (s->goal_sw >= sw) { s->ngoal = 0; s->goal_sw = 0; s->goal_team = -1; }
         s->last_sw = sw;
         return;
-    } else if (s->last_sw <= 0) { s->last_sw = sw; return; }
+    } else if (s->last_sw <= 0 && !s->n) { s->last_sw = sw; return; }      /* nothing tracked yet (a regular-season week 1 is season week 0) */
     if (w <= 0) return;
     for (i = 0; i < s->n; i++) {
         RvRival *r = &s->r[i];
