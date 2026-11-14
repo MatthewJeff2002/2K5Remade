@@ -35,6 +35,7 @@ static int podium_model_on(void)
     return v;
 }
 static void press_screen_open(void);
+static void rep_unload_service(void);
 static void press_screen_close(void);
 static void press_preload(void);
 static int press_waiting(uint32_t fsm);
@@ -1001,6 +1002,7 @@ void nfl2k5_mc_home_service(void)
     }
     drill_service();
     play_log_service();
+    rep_unload_service();
     {   /* tests only: NFL2K5_MC_HOME_TEST_PRESSER=<file>: when the file appears (the home on top, no panel),
          * it is removed and the press conference opens with a sample game */
         static DWORD next;
@@ -1927,6 +1929,8 @@ static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uin
 
 static int press_people(void);
 static int press_seated(void);
+static int rep_on(void);
+static int rep_at(int r, int c);
 static void stage_build(int kind)
 {
     int i;
@@ -1989,7 +1993,11 @@ static void stage_build(int kind)
             for (c = 0; c < 6; c++) {
                 float x = 2.25f + 1.1f * (float)c, z = 4.0f + 1.25f * (float)r;
                 int taken = ((r * 7 + c * 5) % 4) != 0, asking = r == 1 && c == 1 + (s_w.reporter % 4);
-                if ((!taken && !asking) || (r == 0 && c < press_people() && press_seated())) { person(x, z, 1, 0, 0, 0, 0, 0); continue; }  /* an empty chair (or a teammate's, research) */
+                if ((!taken && !asking) || (r == 0 && c < press_people() && press_seated()) || (rep_on() && rep_at(r, c) >= 0)) {
+                    person(x, z, 1, 0, 0, 0, 0, 0);     /* an empty chair (or a reporter's, rep_draw, or a teammate's, research) */
+                    if (rep_on() && rep_at(r, c) >= 0) n++;
+                    continue;
+                }
                 person(x, z, 1, asking, k_shirt[(n + r) % 6], 0x2A2A30, k_skin[(n * 3 + c) % 4], k_hair[(n + 2 * r) % 4]);
                 n++;
             }
@@ -2096,14 +2104,16 @@ static void podium_model_stop(void)
     fprintf(stderr, "[MCHOME] podium: the player renderer stopped\n");
 }
 /* The game's camera space is the room's mirrored in x (a look-at from the room's right side showed
- * the models on its left): with models away from the podium's centre line (research, the teammates
- * of NFL2K5_MC_HOME_PRESS_PEOPLE, or NFL2K5_MC_HOME_PRESS_FLIPX=1) the room's x goes over negated.
- * Off by default: the player alone stands on the centre line, where it does not show. */
+ * the models on its left; the game's space is left-handed, the room's right-handed), so the room's
+ * x always goes over negated into the game's: the player at the podium is then seen from the same
+ * side as the room (before 2026-11-13 only with teammates drawn: the podium shots showed him from
+ * the mirrored side), and the reporters and teammates sit where their chairs are.
+ * NFL2K5_MC_HOME_PRESS_FLIPX=0 brings the old mirrored camera back (research, before/after). */
 static int press_people(void);
 static int press_flip_x(void)
 {
     static int v = -1;
-    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PRESS_FLIPX"); v = e ? e[0] == '1' : press_people() > 0; }
+    if (v < 0) { const char *e = getenv("NFL2K5_MC_HOME_PRESS_FLIPX"); v = !(e && e[0] == '0'); }
     return v;
 }
 static void press_model_camera(int activate)
@@ -2367,12 +2377,16 @@ static void seat_pose(uint32_t buf, int person, int log)
         if (p) p++;
     }
 }
+static void rep_load(void);
 static void press_people_start(void)
 {
     int ti = -1;
     uint32_t me = me_rec(), team = me ? my_team(me, &ti) : 0;
     int n = press_people(), i, cnt;
     s_people_n = 0;
+    /* the reporters' packages (blocking, under the fade's black: the disc's c??.iff, ~0.2 MB each);
+     * after the press screen's create, so the player renderer has its memory first */
+    { uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp; rep_load(); g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp; }
     if (!n || !team) return;
     cnt = (int)MEM32(team + 0x11Cu);
     for (i = 0; i < cnt && i < 64 && s_people_n < n; i++) {
@@ -2481,6 +2495,475 @@ static int press_sleeves(void)
     return s_c.attire ? (int)SLEEVES_LONG : -1;
 }
 
+/* ---- the reporters: the game's own sideline coach models, seated (2026-11-13) ----------------
+ * Each reporter is one of the disc's head-coach packages (c00.iff .. c51.iff, SCNE "coach": a
+ * 25-joint skinned body in the player skeleton, a 29-joint head in thorax space, a low-detail
+ * body), loaded at the press conference by the game's own package loader (sub_00043F50) from the
+ * player's disc under a context of ours (MCREP0..), never from any pack, and drawn by the game's
+ * scene draw (sub_0002DE60) with the press screen's model camera. Their joint matrices are ours
+ * (the draft show's method, src/nfl2k5_eras_draftshow.c actor_write / head_write): the bind pose
+ * (the joints' frames are axis-aligned in the file) bent into a chair -- thighs forward, knees
+ * down, the angle solved so the feet reach the floor with the hips on the seat -- and both
+ * hands put on the thighs by a two-bone arm IK; the one asking raises his right hand while he
+ * asks; a slow breath and head turn each, out of phase. Different packages = different faces.
+ * NFL2K5_MC_HOME_PRESS_PEOPLE=0 keeps the old stand-in figures; NFL2K5_MC_HOME_PRESS_REPORTERS=n
+ * (0..14) how many; if no package loads, the press room falls back to the stand-ins. Unloaded
+ * with the home (room_unload). */
+#define REP_MAX 14
+#define REP_NJ 25
+#define REP_NHJ 29
+static const char *const k_rep_file[] = { "c00", "c01", "c02", "c03", "c04", "c05", "c06", "c07", "c08", "c09", "c10", "c11",
+                                          "c12", "c13", "c14", "c15", "c16", "c17", "c18", "c19", "c20", "c21", "c22", "c23",
+                                          "c24", "c25", "c26", "c27", "c28", "c29", "c30", "c33", "c36", "c37", "c50", "c51" };
+#define REP_FILES ((int)(sizeof k_rep_file / sizeof k_rep_file[0]))
+static struct {
+    int tried, n;
+    uint32_t ctx[REP_MAX], slot[REP_MAX], file[REP_MAX], scene[REP_MAX], body[REP_MAX], head[REP_MAX], wcoach, wcommish;
+    int kind[REP_MAX];                       /* 0 a coach package, 1 the commissioner (ex023_fair.iff, SCNE commish01, a suit) */
+    float jl[REP_MAX][REP_NJ][3], hl[REP_MAX][REP_NHJ][3];
+    int jp[REP_MAX][REP_NJ], hp[REP_MAX][REP_NHJ], hok[REP_MAX];
+    float thigh[REP_MAX];                    /* the solved thigh angle (degrees, about x) */
+    int unload_in;                           /* frames until the packages go after the press screen closed */
+    int nseat, seat[18], spk[18];            /* the seats taken (r * 6 + c) and whose package sits there */
+    float raise[18];                         /* 0..1 the asking hand */
+} s_rep;
+
+/* the reporters' heap is above the Xbox's 64 MB (xbox_HeapAlloc): guest addresses up to 256 MB */
+static int rep_ok(uint32_t a) { return (a >= 0x10000u && a < 0x10000000u) || (a >= 0x80010000u && a < 0x84000000u); }
+static int rep_wanted(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        const char *e = getenv("NFL2K5_MC_HOME_PRESS_PEOPLE"), *n = getenv("NFL2K5_MC_HOME_PRESS_REPORTERS");
+        v = n && *n ? atoi(n) : REP_MAX;
+        if (e && e[0] == '0') v = 0;                    /* the off switch: the stand-ins */
+        if (press_people() > 0) v = 0;                  /* the teammates research mode */
+        if (v < 0) v = 0; if (v > REP_MAX) v = REP_MAX;
+    }
+    return v;
+}
+static int rep_on(void) { return s_rep.n > 0; }
+/* how many packages: the front end's heap holds about four next to the press screen's player
+ * renderer (2026-11-13: 4 of 14 loaded after its create; 13 before it starved the player's
+ * model), so five are asked for and the seats share them (NFL2K5_MC_HOME_PRESS_PACKAGES=n) */
+static int rep_loads(void)
+{
+    const char *e = getenv("NFL2K5_MC_HOME_PRESS_PACKAGES");
+    int v = e && *e ? atoi(e) : 5;
+    if (v > rep_wanted()) v = rep_wanted();
+    return v < 0 ? 0 : v > REP_MAX ? REP_MAX : v;
+}
+
+static uint32_t rep_rec(uint32_t scene, uint32_t cnt_off, uint32_t ptr_off, uint32_t stride, const char *name)
+{
+    uint32_t n = scene ? MEM32(scene + cnt_off) : 0, a = scene ? MEM32(scene + ptr_off) : 0, i;
+    if (n > 256 || !rep_ok(a)) return 0;
+    for (i = 0; i < n; i++) if (weq(MEM32(a + i * stride), name)) return a + i * stride;
+    return 0;
+}
+
+static int rep_joints(uint32_t node, int want, float (*jl)[3], int *jp)
+{
+    uint32_t shape = rep_ok(node) ? MEM32(node + 8u) : 0, tf, i;
+    if (!rep_ok(shape) || MEM16(shape + 0x50u) != (uint32_t)want) return 0;
+    tf = MEM32(shape + 0x64u);
+    if (!rep_ok(tf)) return 0;
+    for (i = 0; i < (uint32_t)want; i++) {
+        uint32_t r = tf + i * 0x70u;
+        jl[i][0] = MEMF(r + 0x50u); jl[i][1] = MEMF(r + 0x54u); jl[i][2] = MEMF(r + 0x58u);
+        jp[i] = (int)MEM32(r + 0x64u);
+        if (jp[i] >= (int)i || jp[i] < -1) return 0;
+    }
+    return 1;
+}
+
+/* the seats the reporters take: the stand-ins' (stage_build), the asker's included */
+static int rep_seat_taken(int r, int c)
+{
+    return ((r * 7 + c * 5) % 4) != 0 || (r == 1 && c == 1 + (s_w.reporter % 4));
+}
+static int rep_at(int r, int c)
+{
+    int i;
+    for (i = 0; i < s_rep.nseat; i++) if (s_rep.seat[i] == r * 6 + c) return i;
+    return -1;
+}
+static void rep_seats(void)
+{
+    int r, c, k = 0, want = rep_wanted();
+    s_rep.nseat = 0;
+    if (!s_rep.n) return;
+    /* the asker first; the packages repeat over the seats so that no two neighbours (side by
+     * side or front and back) share a face: package (c + 2 r) mod n, with n >= 3 */
+    for (r = 0; r < 3; r++)
+        for (c = 0; c < 6 && k < want && k < 18; c++)
+            if (rep_seat_taken(r, c)) { s_rep.seat[k] = r * 6 + c; s_rep.spk[k] = (c + 2 * r) % s_rep.n; s_rep.raise[k] = 0.0f; k++; }
+    s_rep.nseat = k;
+}
+
+static const char *const k_rep_hide[] = {
+    "handLeftPointShader1", "handRightPointShader1", "handLeftWaveShader1", "handRightWaveShader1",
+    "handLeftRelaxedShader1", "handRightRelaxedShader1", "handLeftFistShader1", "handRightFistShader1",
+    "handLeftThumbsUpShader1", "handRightThumbsUpShader1", "shirtLogoShader1", "teamLogoShader1", "jacketLogoShader1",
+    "accessoriesShader1",            /* the sideline headset (its atlas also has the shoes: under the chairs) */
+};
+
+/* The reporters' own game heap: the front end's heap (0xB04E24) has room for a few packages only
+ * (13 coaches before the press screen's create left the player renderer without its model; 4 fit
+ * after it), so the packages go into a heap of ours -- 8 MB of guest memory set up once by the
+ * game's own heap set-up (sub_00048640: ecx = the 0x9C-byte heap object, edx = base, the size on
+ * the stack), the object the package loader takes. NFL2K5_MC_HOME_PRESS_OWNHEAP=0: the game's. */
+#define REP_HEAP_SIZE (8u * 1024u * 1024u)
+extern uint32_t xbox_ContiguousAlloc(uint32_t size, uint32_t alignment);
+static uint32_t rep_heap(void)
+{
+    static uint32_t obj, mem, size;
+    static int tried;
+    const char *e = getenv("NFL2K5_MC_HOME_PRESS_OWNHEAP");
+    if (!(e && e[0] == '1')) return gcall(sub_00038FB0, 0, 0);
+    if (!tried) {
+        tried = 1;
+        /* in the contiguous (GPU-visible) window like the game's own: from ordinary guest memory
+         * above 64 MB the GPU read the packages' vertices from the wrong place (2026-11-13 n14e) */
+        size = REP_HEAP_SIZE;
+        if (getenv("NFL2K5_MC_HOME_PRESS_CONTIG")) mem = xbox_ContiguousAlloc(size, 4096u);
+        if (!mem) mem = xbox_HeapAlloc(size, 128);
+        obj = mem ? xbox_HeapAlloc(0x100u, 16) : 0;
+        if (obj) {
+            uint32_t sp = g_esp;
+            PUSH32(g_esp, size);
+            gcall(sub_00048640, obj, mem);
+            g_esp = sp;
+            fprintf(stderr, "[MCHOME] reporters: own heap %u KB at %08X (object %08X)\n", size / 1024u, mem, obj);
+        } else fprintf(stderr, "[MCHOME] reporters: no memory for an own heap; the game's heap\n");
+    }
+    return obj ? obj : gcall(sub_00038FB0, 0, 0);
+}
+
+static void rep_load(void)
+{
+    uint32_t ebx = g_ebx, esi = g_esi, edi = g_edi, ebp = g_ebp, heap;
+    int want = rep_wanted(), i, k, base, got = 0, commish;
+    const char *ce = getenv("NFL2K5_MC_HOME_PRESS_COMMISH");
+    DWORD t0 = GetTickCount();
+    if (s_rep.tried || !want) { if (s_rep.n) rep_seats(); return; }
+    s_rep.tried = 1;
+    if (!s_rep.wcoach) { s_rep.wcoach = h_wstr("coach"); s_rep.wcommish = h_wstr("commish01"); }
+    /* one reporter in a suit: the commissioner's model (NFL2K5_MC_HOME_PRESS_COMMISH=0: coaches only) */
+    want = rep_loads();
+    commish = want >= 3 && ce && ce[0] == '1' ? want - 1 : -1;
+    base = (int)((GetTickCount() / 101u) % (unsigned)REP_FILES);
+    for (i = 0; i < want; i++) {
+        char b[24];
+        k = (base + i * 7) % REP_FILES;                  /* 7 and 36 share nothing: never the same coach twice */
+        if (!s_rep.ctx[i]) {                             /* the arena is the home's: these once, reused on every visit */
+            snprintf(b, sizeof b, "MCREP%d", i); s_rep.ctx[i] = h_wstr(b);
+            s_rep.file[i] = h_buf(""); s_rep.slot[i] = h_alloc(0x40u, 16);
+        }
+        if (i == commish) snprintf(b, sizeof b, "ex023_fair.iff"); else snprintf(b, sizeof b, "%s.iff", k_rep_file[k]);
+        h_put(s_rep.file[i], b);
+        if (!s_rep.ctx[i] || !s_rep.file[i] || !s_rep.slot[i] || !s_rep.wcoach || !s_rep.wcommish) { want = i; break; }
+        { uint32_t q; for (q = 0; q < 0x40u; q += 4) MEM32(s_rep.slot[i] + q) = 0; }
+        PUSH32(g_esp, 0); PUSH32(g_esp, 0);
+        heap = rep_heap();
+        PUSH32(g_esp, heap);
+        PUSH32(g_esp, s_rep.slot[i]);
+        gcall(sub_00043F50, s_rep.ctx[i], s_rep.file[i]);
+    }
+    gcall(sub_000432D0, 0, 0);
+    for (i = 0; i < want; i++) {
+        uint32_t sc = s_rep.ctx[i] ? lookup(s_rep.ctx[i], FOURCC_SCNE, i == commish ? s_rep.wcommish : s_rep.wcoach) : 0, lod = 0, m;
+        int n = got, j;
+        if (!sc) {
+            char nm[24]; int c;
+            for (c = 0; c < 23 && MEM16(s_rep.file[i] + 2u * (uint32_t)c); c++) nm[c] = (char)MEM16(s_rep.file[i] + 2u * (uint32_t)c);
+            nm[c] = 0;
+            fprintf(stderr, "[MCHOME] reporters: %s did not load (no SCNE %s)\n", nm, i == commish ? "commish01" : "coach");
+            if (s_rep.ctx[i]) gcall(sub_000432F0, s_rep.ctx[i], 0);
+            continue;
+        }
+        if (n != i) {
+            uint32_t t = s_rep.ctx[n]; s_rep.ctx[n] = s_rep.ctx[i]; s_rep.ctx[i] = t;
+            t = s_rep.slot[n]; s_rep.slot[n] = s_rep.slot[i]; s_rep.slot[i] = t;
+            t = s_rep.file[n]; s_rep.file[n] = s_rep.file[i]; s_rep.file[i] = t;
+        }
+        s_rep.scene[n] = sc;
+        s_rep.kind[n] = i == commish;
+        if (i == commish) {                              /* one skinned node: the suit, his own head */
+            uint32_t a = MEM32(sc + 0x28u), c = MEM32(sc + 0x24u), q;
+            s_rep.body[n] = s_rep.head[n] = 0;
+            for (q = 0; q < c && q < 64 && rep_ok(a); q++) {
+                uint32_t nd = a + q * 0x60u, sh = MEM32(nd + 8u);
+                if (rep_ok(sh) && MEM16(sh + 0x50u) == REP_NJ) { s_rep.body[n] = nd; break; }
+            }
+        } else {
+            s_rep.body[n] = rep_rec(sc, 0x24u, 0x28u, 0x60u, "coachBodyGrp1");
+            s_rep.head[n] = rep_rec(sc, 0x24u, 0x28u, 0x60u, "coachHeadGrp1");
+            lod = rep_rec(sc, 0x24u, 0x28u, 0x60u, "coachLodGrp1");
+        }
+        if (!s_rep.body[n] || !rep_joints(s_rep.body[n], REP_NJ, s_rep.jl[n], s_rep.jp[n])) {
+            fprintf(stderr, "[MCHOME] reporters: package %d: no 25-joint body; skipped\n", i);
+            gcall(sub_000432F0, s_rep.ctx[n], 0);
+            continue;
+        }
+        s_rep.hok[n] = s_rep.head[n] && rep_joints(s_rep.head[n], REP_NHJ, s_rep.hl[n], s_rep.hp[n]);
+        if (lod) MEM32(lod + 0x0Cu) |= 0x10u;                                  /* hidden */
+        MEM32(s_rep.body[n] + 0x0Cu) |= 0x4u;                                 /* no frustum test: the joints move them */
+        if (s_rep.head[n]) { if (s_rep.hok[n]) MEM32(s_rep.head[n] + 0x0Cu) |= 0x4u; else MEM32(s_rep.head[n] + 0x0Cu) |= 0x10u; }
+        for (j = 0; j < (int)(sizeof k_rep_hide / sizeof k_rep_hide[0]); j++)
+            if ((m = rep_rec(sc, 0x1Cu, 0x20u, 0x80u, k_rep_hide[j]))) MEM32(m + 8u) |= 1u;
+        {   /* research: NFL2K5_MC_HOME_PRESS_REP_HIDE="mat,mat" hides more materials */
+            const char *e = getenv("NFL2K5_MC_HOME_PRESS_REP_HIDE");
+            while (e && *e) {
+                char nm[48]; int c = 0;
+                while (*e && *e != ',' && c < 47) nm[c++] = *e++;
+                nm[c] = 0; if (*e == ',') e++;
+                if ((m = rep_rec(sc, 0x1Cu, 0x20u, 0x80u, nm))) MEM32(m + 8u) |= 1u;
+            }
+        }
+        s_rep.thigh[n] = 0.0f;
+        got++;
+    }
+    s_rep.n = got;
+    rep_seats();
+    g_ebx = ebx; g_esi = esi; g_edi = edi; g_ebp = ebp;
+    fprintf(stderr, "[MCHOME] reporters: %d of %d coach packages in from the disc (first %s.iff) in %lu ms\n", got, want,
+            k_rep_file[base], (unsigned long)(GetTickCount() - t0));
+}
+
+/* the packages go a second after the press conference: the front end's heap is small and the
+ * home's other screens need it; the delay keeps them in while the last frames are still drawn */
+static void rep_unload_service(void)
+{
+    if (s_rep.unload_in > 0 && --s_rep.unload_in == 0) rep_unload();
+}
+static void rep_unload(void)
+{
+    int i;
+    for (i = 0; i < s_rep.n; i++) if (s_rep.ctx[i]) gcall(sub_000432F0, s_rep.ctx[i], 0);
+    if (s_rep.n) fprintf(stderr, "[MCHOME] reporters: %d packages unloaded\n", s_rep.n);
+    s_rep.n = 0; s_rep.tried = 0; s_rep.nseat = 0; s_rep.unload_in = 0;
+    memset(s_rep.scene, 0, sizeof s_rep.scene);
+}
+
+static void rep_rot(int ax, float deg, float R[3][3])
+{
+    float a = deg * 0.017453293f, c = cosf(a), s = sinf(a);
+    memset(R, 0, 36);
+    R[0][0] = R[1][1] = R[2][2] = 1.0f;
+    if (ax == 0) { R[1][1] = c; R[1][2] = -s; R[2][1] = s; R[2][2] = c; }
+    else if (ax == 1) { R[0][0] = c; R[0][2] = s; R[2][0] = -s; R[2][2] = c; }
+    else { R[0][0] = c; R[0][1] = -s; R[1][0] = s; R[1][1] = c; }
+}
+static void rep_mul(float a[3][3], float b[3][3], float o[3][3])
+{
+    int i, j;
+    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) o[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+}
+static void rep_vec(float a[3][3], const float v[3], float o[3])
+{
+    int i;
+    for (i = 0; i < 3; i++) o[i] = a[i][0] * v[0] + a[i][1] * v[1] + a[i][2] * v[2];
+}
+static float rep_dot(const float *a, const float *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+static float rep_norm(float *a) { float l = sqrtf(rep_dot(a, a)); if (l > 1e-6f) { a[0] /= l; a[1] /= l; a[2] /= l; } return l; }
+static void rep_between(const float *a, const float *b, float R[3][3])
+{
+    float k[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+    float c = rep_dot(a, b), s2 = rep_dot(k, k), K[3][3], K2[3][3], f;
+    int i, j;
+    memset(R, 0, 36); R[0][0] = R[1][1] = R[2][2] = 1;
+    if (s2 < 1e-10f) return;
+    K[0][0] = 0; K[0][1] = -k[2]; K[0][2] = k[1];
+    K[1][0] = k[2]; K[1][1] = 0; K[1][2] = -k[0];
+    K[2][0] = -k[1]; K[2][1] = k[0]; K[2][2] = 0;
+    rep_mul(K, K, K2);
+    f = (1.0f - c) / s2;
+    for (i = 0; i < 3; i++) for (j = 0; j < 3; j++) R[i][j] += K[i][j] + K2[i][j] * f;
+}
+static void rep_turn(float Rw[][3][3], float Pw[][3], float R[3][3], const float *pivot, const int *js, int n)
+{
+    int i, k;
+    for (i = 0; i < n; i++) {
+        float M[3][3], d[3], t[3];
+        int j = js[i];
+        if (j < 0) continue;
+        rep_mul(R, Rw[j], M);
+        memcpy(Rw[j], M, sizeof M);
+        for (k = 0; k < 3; k++) d[k] = Pw[j][k] - pivot[k];
+        rep_vec(R, d, t);
+        for (k = 0; k < 3; k++) Pw[j][k] = pivot[k] + t[k];
+    }
+}
+/* two-bone IK of one arm (humerus, twist, elbow, wrist, hand) onto T, the elbow toward pole p */
+static void rep_arm(float Rw[][3][3], float Pw[][3], const int *j, const float *T, const float *pole)
+{
+    float S[3], E[3], H[3], u[3], v[3], p[3], e2[3], h1[3], a1[3], b1[3], R[3][3], lu, ll, d, ca, sa;
+    int k;
+    memcpy(S, Pw[j[0]], 12); memcpy(E, Pw[j[2]], 12); memcpy(H, Pw[j[4]], 12);
+    for (k = 0; k < 3; k++) { a1[k] = E[k] - S[k]; b1[k] = H[k] - E[k]; u[k] = T[k] - S[k]; p[k] = pole[k]; }
+    lu = sqrtf(rep_dot(a1, a1)); ll = sqrtf(rep_dot(b1, b1));
+    d = rep_norm(u);
+    if (lu < 1.0f || ll < 1.0f) return;
+    if (d > lu + ll - 0.5f) d = lu + ll - 0.5f;
+    if (d < fabsf(lu - ll) + 1.0f) d = fabsf(lu - ll) + 1.0f;
+    ca = (lu * lu + d * d - ll * ll) / (2.0f * lu * d);
+    if (ca > 1) ca = 1; if (ca < -1) ca = -1;
+    sa = sqrtf(1.0f - ca * ca);
+    rep_norm(p);
+    { float pd = rep_dot(p, u); for (k = 0; k < 3; k++) v[k] = p[k] - pd * u[k]; }
+    rep_norm(v);
+    for (k = 0; k < 3; k++) e2[k] = S[k] + lu * (ca * u[k] + sa * v[k]);
+    { float x[3], y[3]; for (k = 0; k < 3; k++) { x[k] = E[k] - S[k]; y[k] = e2[k] - S[k]; } rep_norm(x); rep_norm(y); rep_between(x, y, R); }
+    rep_turn(Rw, Pw, R, S, j, 5);
+    memcpy(h1, Pw[j[4]], 12);
+    { float x[3], y[3]; for (k = 0; k < 3; k++) { x[k] = h1[k] - e2[k]; y[k] = S[k] + u[k] * d - e2[k]; } rep_norm(x); rep_norm(y); rep_between(x, y, R); }
+    rep_turn(Rw, Pw, R, e2, j + 2, 3);
+}
+
+/* the legs only (joints 0..8): hip height above the floor when the lowest foot joint rests at
+ * its bind height, for a thigh angle; the knee follows so the shin hangs straight down */
+static void rep_fk(int n, const float (*loc)[3][3], float Rw[REP_NJ][3][3], float Pw[REP_NJ][3])
+{
+    int i;
+    for (i = 0; i < REP_NJ; i++) {
+        int p = s_rep.jp[n][i];
+        if (p < 0) { memcpy(Rw[i], loc[i], 36); memcpy(Pw[i], s_rep.jl[n][i], 12); }
+        else {
+            float t[3];
+            rep_mul(Rw[p], (float (*)[3])loc[i], Rw[i]);
+            rep_vec(Rw[p], s_rep.jl[n][i], t);
+            Pw[i][0] = Pw[p][0] + t[0]; Pw[i][1] = Pw[p][1] + t[1]; Pw[i][2] = Pw[p][2] + t[2];
+        }
+    }
+}
+static void rep_pose(int n, int seat, float thigh, float t, float raise, float Rw[REP_NJ][3][3], float Pw[REP_NJ][3])
+{
+    /* the coach skeleton (c??.iff): 0 root (hips, the model's origin), 1-4 l femur tibia foot toes,
+     * 5-8 the right, 9 waist, 10 thorax, 11 neck, 12 head, 13-18 l collar humerus twist elbow wrist
+     * hand, 19-24 the right; bind = T-pose facing +z, the left side on +x */
+    static const int armL[5] = { 14, 15, 16, 17, 18 }, armR[5] = { 20, 21, 22, 23, 24 };
+    /* commish01: no twist joints, 13-17 l collar humerus elbow wrist hand, 18-22 the right, 23 / 24 shoulder pads */
+    static const int carmL[5] = { 14, -1, 15, 16, 17 }, carmR[5] = { 19, -1, 20, 21, 22 };
+    float loc[REP_NJ][3][3], ph = 1.7f * (float)seat;
+    int i, s;
+    for (i = 0; i < REP_NJ; i++) rep_rot(0, 0.0f, loc[i]);
+    rep_rot(0, thigh, loc[1]); rep_rot(0, thigh, loc[5]);          /* thighs forward */
+    rep_rot(0, -thigh, loc[2]); rep_rot(0, -thigh, loc[6]);        /* knees: the shins straight down */
+    rep_rot(0, 4.0f + 1.2f * sinf(t * 1.25f + ph), loc[9]);       /* a slight lean, breathing */
+    {   /* the head: toward the podium, a slow look around */
+        float R1[3][3], R2[3][3];
+        rep_rot(1, 7.0f * sinf(t * 0.31f + ph) + (float)((seat * 5) % 7 - 3), R1);
+        rep_rot(0, 3.0f + 2.0f * sinf(t * 0.23f + 2.0f * ph), R2);
+        rep_mul(R1, R2, loc[12]);
+    }
+    rep_fk(n, (const float (*)[3][3])loc, Rw, Pw);
+    for (s = 0; s < 2; s++) {
+        const int *j = s_rep.kind[n] ? (s ? carmR : carmL) : (s ? armR : armL);
+        int hip = s ? 5 : 1, knee = s ? 6 : 2, k;
+        float side = s ? -1.0f : 1.0f, T[3], pole[3] = { side * 0.8f, -0.3f, -1.0f };
+        for (k = 0; k < 3; k++) T[k] = Pw[hip][k] + (Pw[knee][k] - Pw[hip][k]) * 0.62f;
+        T[0] -= side * 2.0f; T[1] += 11.0f;
+        if (s == 1 && raise > 0.0f) {                              /* the asker's hand up */
+            float U[3] = { Pw[j[0]][0] - 6.0f, Pw[j[0]][1] + 52.0f, Pw[j[0]][2] + 14.0f };
+            float w = raise * raise * (3.0f - 2.0f * raise);
+            for (k = 0; k < 3; k++) T[k] += (U[k] - T[k]) * w;
+            pole[1] = -0.3f - 0.7f * w; pole[2] = -1.0f + 0.8f * w;
+        }
+        rep_arm(Rw, Pw, j, T, pole);
+    }
+}
+
+/* the thigh angle that puts the feet on the floor with the hips just above the seat */
+static float rep_solve(int n)
+{
+    float Rw[REP_NJ][3][3], Pw[REP_NJ][3], best = -88.0f, err = 1e9f, a;
+    for (a = -100.0f; a <= -60.0f; a += 2.0f) {
+        float loc[REP_NJ][3][3], foot = 1e9f, hip;
+        int i;
+        for (i = 0; i < REP_NJ; i++) rep_rot(0, 0.0f, loc[i]);
+        rep_rot(0, a, loc[1]); rep_rot(0, a, loc[5]); rep_rot(0, -a, loc[2]); rep_rot(0, -a, loc[6]);
+        rep_fk(n, (const float (*)[3][3])loc, Rw, Pw);
+        for (i = 1; i <= 8; i++) if (i != 1 && i != 5 && Pw[i][1] < foot) foot = Pw[i][1];
+        hip = Pw[0][1] - foot;                                       /* hips above the lowest foot joint */
+        if (fabsf(hip - 55.0f) < err) { err = fabsf(hip - 55.0f); best = a; }   /* the hip joints ~8 cm over the 47 cm seat */
+    }
+    return best;
+}
+
+static void rep_write_mats(uint32_t mats, int nj, float R[][3][3], float P[][3], const float W[3][3], const float off[3])
+{
+    int i, r, c;
+    for (i = 0; i < nj; i++) {
+        float M[3][3], T[3];
+        uint32_t m = mats + (uint32_t)i * 64u;
+        rep_mul((float (*)[3])W, R[i], M);
+        rep_vec((float (*)[3])W, P[i], T);
+        for (r = 0; r < 3; r++) {
+            for (c = 0; c < 3; c++) MEMF(m + (uint32_t)(r * 16 + c * 4)) = M[c][r];
+            MEMF(m + (uint32_t)(r * 16 + 12)) = 0.0f;
+        }
+        MEMF(m + 48u) = T[0] + off[0]; MEMF(m + 52u) = T[1] + off[1]; MEMF(m + 56u) = T[2] + off[2]; MEMF(m + 60u) = 1.0f;
+    }
+}
+
+/* every reporter, in the press screen's model pass (the page camera 0xCB8860 is active: centimetres
+ * from the player's hips at the podium, x mirrored as the room's, press_flip_x) */
+static void rep_draw(void)
+{
+    static int told;
+    float t = s_h.anim, dt;
+    static float last_t;
+    int si;
+    if (!rep_on() || !s_h.shown || !s_h.room) return;
+    dt = t - last_t; last_t = t;
+    if (!(dt > 0.0f && dt < 0.25f)) dt = 1.0f / 60.0f;
+    for (si = 0; si < s_rep.nseat; si++) {
+        float Rw[REP_NJ][3][3], Pw[REP_NJ][3], W[3][3], off[3], x, z, foot = 1e9f;
+        uint32_t mats;
+        int r, c, k, asking, i = s_rep.spk[si];
+        if (i < 0 || i >= s_rep.n || !s_rep.scene[i]) continue;
+        r = s_rep.seat[si] / 6; c = s_rep.seat[si] % 6;
+        asking = r == 1 && c == 1 + (s_w.reporter % 4);
+        {
+            float goal = asking && !s_w.done && s_w.phase == 0 ? 1.0f : 0.0f;
+            s_rep.raise[si] += (goal - s_rep.raise[si]) * (dt * 5.0f > 1.0f ? 1.0f : dt * 5.0f);
+        }
+        if (s_rep.thigh[i] == 0.0f) s_rep.thigh[i] = rep_solve(i);
+        rep_pose(i, si, s_rep.thigh[i], t, s_rep.raise[si], Rw, Pw);
+        for (k = 1; k <= 8; k++) if (k != 1 && k != 5 && Pw[k][1] < foot) foot = Pw[k][1];
+        x = 2.25f + 1.1f * (float)c; z = 4.0f + 1.25f * (float)r;
+        /* facing the podium (room -z: a half turn), the hips over the seat a little behind its middle */
+        rep_rot(1, 180.0f, W);                       /* z is not mirrored: -z in the game's space too */
+        off[0] = (press_flip_x() ? PODIUM_X - x : x - PODIUM_X) * MODEL_UNITS;
+        off[1] = -(PODIUM_Y + model_hip()) * MODEL_UNITS + (2.0f - foot);   /* the toes' joint 2 cm above the floor */
+        off[2] = (z + 0.04f - PODIUM_Z) * MODEL_UNITS;
+        /* the root is at the model's origin in x / z: put it at the seat */
+        { float hp[3]; rep_vec(W, Pw[0], hp); off[0] -= hp[0]; off[2] -= hp[2]; }
+        mats = MEM32(s_rep.body[i] + 0x14u);
+        if (!rep_ok(mats)) continue;
+        rep_write_mats(mats, REP_NJ, Rw, Pw, (const float (*)[3])W, off);
+        if (s_rep.hok[i] && rep_ok(MEM32(s_rep.head[i] + 0x14u))) {
+            static const int body_of[3] = { 10, 11, 12 };
+            float R[REP_NHJ][3][3], P[REP_NHJ][3];
+            for (k = 0; k < REP_NHJ; k++) {
+                if (k < 3) { memcpy(R[k], Rw[body_of[k]], 36); memcpy(P[k], Pw[body_of[k]], 12); }
+                else {
+                    int p = s_rep.hp[i][k] < 0 ? 0 : s_rep.hp[i][k];
+                    float tt[3];
+                    memcpy(R[k], R[p], 36);
+                    rep_vec(R[p], s_rep.hl[i][k], tt);
+                    P[k][0] = P[p][0] + tt[0]; P[k][1] = P[p][1] + tt[1]; P[k][2] = P[p][2] + tt[2];
+                }
+            }
+            rep_write_mats(MEM32(s_rep.head[i] + 0x14u), REP_NHJ, R, P, (const float (*)[3])W, off);
+        }
+        gcall(sub_0002DE60, s_rep.scene[i], 0);
+        if (!told) fprintf(stderr, "[MCHOME] reporters: package %d at seat %d,%d thigh %.0f hips %.0f cm\n", i, r, c, s_rep.thigh[i], Pw[0][1] - foot + 2.0f);
+    }
+    if (!told++) fprintf(stderr, "[MCHOME] reporters: %d seated from %d packages\n", s_rep.nseat, s_rep.n);
+}
+
 static void press_people_draw(void)
 {
     static uint32_t req, fr;
@@ -2508,7 +2991,7 @@ static void press_people_draw(void)
         MEM32(req + 0x10u) = 0x05000000u | (MEM32(0x00CB8BB0u) << 27);
         MEM32(req + 0x14u) = MEM32(0x00CB882Cu);
         model = gcall(sub_00091800, req, 0);
-        if (!model) break;
+        if (!model) { static int nolog; if (nolog++ < 3) fprintf(stderr, "[MCHOME] podium: no model for record %08X (slot %d)\n", rec, i + 1); break; }
         MEM32(0x00CB8B14u) = rec;
         PUSH32(g_esp, buf); PUSH32(g_esp, 0x0051CD70u); PUSH32(g_esp, MEM32(0x00CB882Cu));
         gcall(sub_000DF700, MEM32(0x00CB8828u), 0x01FFFFFFu); g_esp = sp;
@@ -2539,6 +3022,7 @@ static void press_people_draw(void)
     gcall(sub_000916F0, 0, 0);
     gcall(sub_001C3600, 0, 0);
     MEM32(me_rec() + 0x1Cu) = keep1c;                                                  /* the record as it was */
+    rep_draw();                                                                        /* the reporters, same camera */
     if (press_cover() > 0.0f) {          /* the models draw after the UI pass: the fade's black goes over them too */
         gcall(sub_0002AC80, gcall(sub_00069180, 0, 0), 0);
         press_cover_rect();
@@ -2617,6 +3101,7 @@ static void press_screen_close(void)
 {
     if (!s_press_pushed) return;
     s_press_pushed = 0;
+    if (s_rep.n) s_rep.unload_in = 60;
     gcall(sub_0006E450, MAIN_FSM_EARLY, s_h.header[SCR_HUB]);
     fprintf(stderr, "[MCHOME] podium: the press screen popped\n");
 }

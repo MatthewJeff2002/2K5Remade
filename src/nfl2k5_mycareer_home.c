@@ -1040,9 +1040,11 @@ static int room_load(void)
     return 0;
 }
 
+static void rep_unload(void);
 static void room_unload(void)
 {
     if (!s_h.loaded) return;
+    rep_unload();                                 /* the press room's reporters (nfl2k5_mycareer_week.inc.c) */
     if (s_h.slim) gcall(sub_000432F0, s_h.w_ctx2, 0);
     if (s_h.cache_loaded) { gcall(sub_000432F0, s_h.w_ctx3, 0); s_h.cache_loaded = 0; }
     gcall(sub_000432F0, s_h.w_ctx, 0);
