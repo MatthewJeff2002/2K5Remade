@@ -60,6 +60,7 @@ void rv_open(RvState *s, const char *path)
     cpy(s->path, sizeof s->path, path);
     s->valid = 1;
     s->goal_team = s->snap_team = -1;
+    s->goal_place = -1;
     f = fopen(path, "r");
     if (!f) return;
     while (fgets(line, sizeof line, f)) {
@@ -88,7 +89,9 @@ void rv_open(RvState *s, const char *path)
             RvNews *n = &s->news[s->nnews++];
             n->sw = atoi(field(&p)); cpy(n->text, sizeof n->text, field(&p));
         } else if (!strcmp(line, "goals")) {
+            const char *gp;
             s->goal_sw = atoi(field(&p)); s->goal_team = atoi(field(&p));
+            gp = field(&p); s->goal_place = *gp ? atoi(gp) : -1;           /* older files: no place */
         } else if (!strcmp(line, "goal") && s->ngoal < RV_GOALS) {
             RvGoal *g = &s->goal[s->ngoal++];
             g->type = atoi(field(&p)); cpy(g->rival, sizeof g->rival, field(&p)); g->target = atoi(field(&p));
@@ -128,7 +131,7 @@ void rv_save(const RvState *s)
                 r->first_sw, r->last_sw, r->last_dom, r->best_val, r->best, r->last, r->fa);
     }
     for (i = 0; i < s->nnews; i++) fprintf(f, "news=%d|%s\n", s->news[i].sw, s->news[i].text);
-    fprintf(f, "goals=%d|%d\n", s->goal_sw, s->goal_team);
+    fprintf(f, "goals=%d|%d|%d\n", s->goal_sw, s->goal_team, s->goal_place);
     for (i = 0; i < s->ngoal; i++) {
         const RvGoal *g = &s->goal[i];
         fprintf(f, "goal=%d|%s|%d|%d|%d|%s\n", g->type, g->rival, g->target, g->reward, g->result, g->text);

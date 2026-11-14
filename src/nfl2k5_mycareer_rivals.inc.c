@@ -129,6 +129,7 @@ static int rv_gw(int sw) { return (sw % 100) % 50; }                     /* the 
 static int rv_sw_pre(int sw) { return sw % 100 >= 50; }
 static void rv_label(int sw, char *b, size_t n) { snprintf(b, n, rv_sw_pre(sw) ? "Pre %d" : "Wk %d", rv_gw(sw) + 1); }
 
+#define WF_RIVAL_GOALS 4                   /* careers.ini week-record flag (beside WF_FILM 1, WF_POSTGAME 2): the rivalry goals were paid */
 #define RV_TEAM_FA (-2)                    /* rv_locate's team for a player in free agency */
 static const char *rv_pos_name(int p);
 
@@ -319,18 +320,23 @@ static void rv_events(int g, const RvPl *p, const float *me, const RvShare *sh, 
         }
     }
 }
-/* the goal's stat line: true when met */
-static int rv_goal_met(const RvGoal *gl, const RvPl *p, const float *me, int my_result)
+/* the goal's stat line: true when met. A "he does nothing to you" goal needs the MyPlayer to have been
+ * out there (a QB's real share of the throws, a back's carries, a defender's tackles): a backup who never
+ * got in, or a Supersim that never reached his snaps, did not hold anybody to anything. */
+static int rv_goal_met(const RvGoal *gl, const RvPl *p, const float *me, const RvShare *sh, int my_result)
 {
     static const float zero[RV_NSTAT] = { 0 };
     const float *d = p ? p->d : zero;
+    int g = my_group();
+    int played = g == W_QB ? me[RV_ATT] >= 5.0f && sh->att >= 0.5f : g == W_RB ? me[RV_CAR] >= 5.0f
+               : (g == W_DL || g == W_LB || g == W_DB) ? me[RV_TKL] + me[RV_SCK] + me[RV_DINT] >= 1.0f : 1;
     switch (gl->type) {
-    case RV_G_NO_SACKS: return d[RV_SCK] < 0.5f;
-    case RV_G_NO_PICKS: return d[RV_DINT] < 0.5f;
-    case RV_G_NO_TFL: return d[RV_TFL] < 0.5f && d[RV_FF] < 0.5f;
+    case RV_G_NO_SACKS: return played && d[RV_SCK] < 0.5f;
+    case RV_G_NO_PICKS: return played && d[RV_DINT] < 0.5f;
+    case RV_G_NO_TFL: return played && d[RV_TFL] < 0.5f && d[RV_FF] < 0.5f;
     case RV_G_REC_YDS: return me[RV_CYD] >= (float)gl->target;
     case RV_G_RUSH_YDS: return me[RV_RYD] >= (float)gl->target;
-    case RV_G_HOLD_UNDER: return (d[RV_PYD] + d[RV_RYD] + d[RV_CYD]) < (float)gl->target;
+    case RV_G_HOLD_UNDER: return played && (d[RV_PYD] + d[RV_RYD] + d[RV_CYD]) < (float)gl->target;
     case RV_G_SACK_HIM: return me[RV_SCK] >= 0.5f;
     case RV_G_PICK_HIM: return me[RV_DINT] >= 0.5f;
     default: return my_result > 0;
@@ -355,7 +361,7 @@ static void rv_make_goals(int idx, int sw, int team)
     int g = my_group(), pg = w_group((unsigned)(r->pos > 16 ? 16 : r->pos)), def = pg == W_DL || pg == W_LB || pg == W_DB;
     char who[40];
     rv_surname(r->name, who, sizeof who);
-    s_rv.ngoal = 0; s_rv.goal_sw = sw; s_rv.goal_team = team;
+    s_rv.ngoal = 0; s_rv.goal_sw = sw; s_rv.goal_team = team; s_rv.goal_place = s_c.valid ? s_c.dplace : -1;
     if (g == W_QB && def) { rv_goal(r->key, RV_G_NO_SACKS, 0, 3, "No sacks by %s", who); rv_goal(r->key, RV_G_NO_PICKS, 0, 2, "No picks by %s", who); }
     else if (g == W_RB && def) { rv_goal(r->key, RV_G_RUSH_YDS, 100, 3, "%.0s100 rushing yards vs his defense", who); rv_goal(r->key, RV_G_NO_TFL, 0, 2, "%s gets no stop behind the line", who); }
     else if ((g == W_WR || g == W_TE) && def) { rv_goal(r->key, RV_G_REC_YDS, g == W_TE ? 70 : 100, 3, "%.0s%d receiving yards vs his coverage", who); rv_goal(r->key, RV_G_WIN, 0, 2, "Beat %s's team", who); }
@@ -423,16 +429,22 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
     }
     /* the rivalry week's goals */
     if (s_rv.ngoal && s_rv.goal_team == team) {
+        /* paid once per place on the career's timeline (careers.ini wk_<place> flags, like the drills and
+         * the Film Room): a rivalry week replayed from an earlier save is judged again but not paid again */
+        int paid_before = s_rv.goal_place >= 0 && (week_flags_at(s_rv.goal_place) & WF_RIVAL_GOALS) != 0;
         for (k = 0; k < s_rv.ngoal; k++) {
             RvGoal *gl = &s_rv.goal[k];
             const RvPl *p = NULL;
             if (gl->result) continue;
             for (i = 0; i < s_rvn; i++) if (s_rvp[i].have && !strcmp(s_rvp[i].key, gl->rival)) p = &s_rvp[i];
-            gl->result = rv_goal_met(gl, p, me, my_result) ? 1 : -1;
-            if (gl->result > 0) { s_c.sp += gl->reward; s_c.sp_total += gl->reward; }
-            rv_news(&s_rv, sw, gl->result > 0 ? "Rivalry goal met: %s. +%d attribute points." : "Rivalry goal missed: %s.", gl->text, gl->reward);
-            RV_LOG("  goal \"%s\": %s%s\n", gl->text, gl->result > 0 ? "MET" : "missed", gl->result > 0 ? " (points paid)" : "");
+            gl->result = rv_goal_met(gl, p, me, sh, my_result) ? 1 : -1;
+            if (gl->result > 0 && !paid_before) { s_c.sp += gl->reward; s_c.sp_total += gl->reward; }
+            if (gl->result > 0 && paid_before) rv_news(&s_rv, sw, "Rivalry goal met again: %s (paid the first time).", gl->text);
+            else rv_news(&s_rv, sw, gl->result > 0 ? "Rivalry goal met: %s. +%d attribute points." : "Rivalry goal missed: %s.", gl->text, gl->reward);
+            RV_LOG("  goal \"%s\": %s%s (place %d)\n", gl->text, gl->result > 0 ? "MET" : "missed",
+                   gl->result > 0 ? (paid_before ? " (paid before on this timeline: not again)" : " (points paid)") : "", s_rv.goal_place);
         }
+        if (s_rv.goal_place >= 0) week_flag_set(s_rv.goal_place, WF_RIVAL_GOALS);
         career_save();
     }
     rv_rank(&s_rv);
@@ -652,7 +664,7 @@ static void rivals_on_home(void)
             RV_LOG("snapshot: week %d vs %s (team %d), %d players' season stats\n", sw, s_rvt.opp, oi, s_rv.nsnap);
         }
         if (s_rvt.rival >= 0 && (s_rv.goal_sw != sw || s_rv.goal_team != oi)) rv_make_goals(s_rvt.rival, sw, oi);
-        else if (s_rvt.rival < 0 && s_rv.goal_sw != sw) { s_rv.ngoal = 0; s_rv.goal_sw = sw; s_rv.goal_team = -1; }
+        else if (s_rvt.rival < 0 && s_rv.goal_sw != sw) { s_rv.ngoal = 0; s_rv.goal_sw = sw; s_rv.goal_team = -1; s_rv.goal_place = -1; }
         RV_LOG("home: week %d, next game week %d vs %s (team %d)%s%s\n", week, w + 1, s_rvt.opp, oi, s_rvt.rival >= 0 ? ": RIVALRY GAME, rival " : "",
                s_rvt.rival >= 0 ? s_rv.r[s_rvt.rival].name : "");
     } else RV_LOG("home: week %d, no game ahead\n", week);

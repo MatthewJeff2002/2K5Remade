@@ -86,6 +86,7 @@ typedef struct {
     int nnews;
     RvGoal goal[RV_GOALS];
     int ngoal, goal_sw, goal_team;
+    int goal_place;          /* the caller's timeline place of the rivalry week (-1 unknown): its goals are paid once there */
     /* the pre-game snapshot of the next opponent's season stats (the sim/fallback path) */
     int snap_sw, snap_team, nsnap;
     RvSnapRow snap[RV_SNAP];
