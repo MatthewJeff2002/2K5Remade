@@ -39,7 +39,7 @@ static RvState s_rv;
 static char s_rv_for[96];                  /* the career loaded */
 static struct { int team, rival, sw, week; char opp[48]; } s_rvt = { -1, -1, 0, 0, "" };   /* the next game */
 static struct { int valid, sw, team; } s_rvlast;                                     /* the game just played */
-static int s_rv_page;
+static int s_rv_page = -1;                /* the card shown; -1: not chosen since the panel opened */
 static RvQuestion s_rvq;
 static int s_rvq_at = -1;
 static uint32_t s_rv_w;
@@ -437,6 +437,13 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
             const RvPl *p = NULL;
             if (gl->result) continue;
             for (i = 0; i < s_rvn; i++) if (s_rvp[i].have && !strcmp(s_rvp[i].key, gl->rival)) p = &s_rvp[i];
+            if (!p && gl->type != RV_G_WIN && gl->type != RV_G_REC_YDS && gl->type != RV_G_RUSH_YDS) {
+                /* a goal about what HE does, and he was not in the match (cut, hurt, moved before kickoff): void */
+                gl->result = 2;
+                rv_news(&s_rv, sw, "Rivalry goal off: %s. He did not play.", gl->text);
+                RV_LOG("  goal \"%s\": void, the rival was not in the match\n", gl->text);
+                continue;
+            }
             gl->result = rv_goal_met(gl, p, me, sh, my_result) ? 1 : -1;
             if (gl->result > 0 && !paid_before) { s_c.sp += gl->reward; s_c.sp_total += gl->reward; }
             if (gl->result > 0 && paid_before) rv_news(&s_rv, sw, "Rivalry goal met again: %s (paid the first time).", gl->text);
@@ -776,14 +783,27 @@ static int rv_list(int out[RV_TRACK])
     return n;
 }
 
+/* the card to show: on opening, the rivalry week's rival (else the hottest), then wherever the D-pad went */
+static int rv_page(const int *list, int n)
+{
+    int i;
+    if (n <= 0) return 0;
+    if (s_rv_page < 0) {
+        s_rv_page = 0;
+        for (i = 0; i < n; i++) if (list[i] == s_rvt.rival) s_rv_page = i;
+    }
+    return s_rv_page % n;
+}
+
 static void rivals_panel_frame(uint32_t edge)
 {
     int list[RV_TRACK], n = rv_ready() ? rv_list(list) : 0;
+    if (n) rv_page(list, n);
     if (s_w.panel == P_RIVALS && n > 1) {
         if (edge & (BTN_RIGHT | BTN_DOWN)) { s_rv_page = (s_rv_page + 1) % n; sound(SND_CURSOR); }
         if (edge & (BTN_LEFT | BTN_UP)) { s_rv_page = (s_rv_page + n - 1) % n; sound(SND_CURSOR); }
     }
-    if (edge & (BTN_A | BTN_B)) { sound(SND_SELECT); s_w.panel = P_NONE; }
+    if (edge & (BTN_A | BTN_B)) { sound(SND_SELECT); s_w.panel = P_NONE; s_rv_page = -1; }
 }
 
 static void rivals_panel_rects(void)
@@ -792,12 +812,12 @@ static void rivals_panel_rects(void)
     rect(40.0f, 40.0f, 560.0f, 360.0f, 0xD8101014u);
     rect(40.0f, 40.0f, 560.0f, 4.0f, 0xFFC8202Cu);
     if (s_w.panel == P_RIVALS && n) {
-        const RvRival *r = &s_rv.r[list[s_rv_page % n]];
+        const RvRival *r = &s_rv.r[list[rv_page(list, n)]];
         uint32_t col = r->heat >= 60 ? 0xFFFF4040u : r->heat >= 40 ? 0xFFFF9030u : 0xFFFFD040u;
         rect(60.0f, 82.0f, 520.0f, 54.0f, 0x60000000u);          /* the name plate */
         rect(200.0f, 148.0f, 240.0f, 14.0f, 0xFF4A4A5Cu);        /* heat */
         rect(200.0f, 148.0f, 2.4f * (float)r->heat, 14.0f, col);
-        if (s_rvt.rival == list[s_rv_page % n]) rect(60.0f, 320.0f, 520.0f, 52.0f, 0x80600010u);
+        if (s_rvt.rival == list[rv_page(list, n)]) rect(60.0f, 320.0f, 520.0f, 52.0f, 0x80600010u);
     }
 }
 
@@ -836,9 +856,9 @@ static void rivals_panel_text(void)
         return;
     }
     {
-        int at = list[s_rv_page % n];
+        int at = list[rv_page(list, n)];
         const RvRival *r = &s_rv.r[at];
-        snprintf(b, sizeof b, "RIVALS   %d of %d", s_rv_page % n + 1, n);
+        snprintf(b, sizeof b, "RIVALS   %d of %d", rv_page(list, n) + 1, n);
         tx(b, 320.0f, 58.0f, 0xFFFFD040u);
         tx(r->name, 320.0f, 92.0f, 0xFFFFFFFFu);
         snprintf(b, sizeof b, "%s   %s", rv_pos_name(r->pos), r->team_name[0] ? r->team_name : "No team");
