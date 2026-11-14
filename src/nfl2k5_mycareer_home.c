@@ -2934,6 +2934,17 @@ static uint32_t ih_handler(void)
         s_h.cool = 600;                           /* room for the pack's fades before anything is pushed */
         fprintf(stderr, "[MCHOME] Career Home row action %08X\n", a);
         if (a >= 0xFE000000u) { mirror_go(fsm, a == MH_MIRROR_ATTR); return SD_HANDLER_RET; }   /* ours: the interpreter cannot continue there */
+        {   /* the Career Home list's cursor (FSM entry +4) on that action's row, as if it had been picked there:
+             * the pack's Play Next Game reads the cursor at the preseason -> season change, and a cursor left on
+             * Settings + Save (by a save from the Career Menu) sent the Front Door's Play Next Game to Settings */
+            uint32_t rows = MEM32(SD_HOME + 0x10u), k;
+            for (k = 0; rows >= 0x10000u && rows < 0x04000000u && k < 16 && MEM32(rows + 0x34u * k) != 3u; k++)
+                if (MEM32(rows + 0x34u * k + 0x28u) == a) {
+                    if (MEM32(fsm + idx * 8u + 4u) != k) fprintf(stderr, "[MCHOME] Career Home cursor %u -> %u (the action's row)\n", MEM32(fsm + idx * 8u + 4u), k);
+                    MEM32(fsm + idx * 8u + 4u) = k;
+                    break;
+                }
+        }
         return a;                                  /* tail call: ecx = FSM, returns to the handler's caller */
     }
     if (s_h.rec) {                                /* back from the mirror: what changed in the record */
