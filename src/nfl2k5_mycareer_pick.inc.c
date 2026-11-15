@@ -2,8 +2,9 @@
  *
  * SOFTDRINK v0.9's MyCareer menu (0x014F27A4) gets one more row, "Play as a current player",
  * under "Undrafted free agent". It opens a list of the 32 teams (the pack's own Choose Team
- * look: its descriptor's header, cloned), then the team's roster (position, name, number, an
- * overall estimate), and A on a player asks the game's own confirm box (sub_0014E540, the one
+ * look: its descriptor's header, cloned), then the team's position groups, then the group's
+ * players (position, name, number, an overall estimate; the game's list object holds 32 rows,
+ * a roster has 53+, hence the groups), and A on a player asks the game's own confirm box (sub_0014E540, the one
  * the pack's Sign asks) and starts the career with that player.
  *
  * Starting it is the end of the pack's Sign (0x014E8FDD) without the created player:
@@ -37,6 +38,9 @@
 #define PICK_TEAMS        32
 #define PICK_MAX          96
 #define PICK_MENU_MAX     12
+#define PICK_GROUP_FN     (MH_FN_BASE + 0xD80u)   /* + group * 4 */
+#define PICK_GROUPS       9
+#define PICK_LIST_ROWS    32                      /* the game's list object holds 32 rows */
 
 static struct {
     int ok;
@@ -44,6 +48,7 @@ static struct {
     int npack;
     uint32_t row_label;
     uint32_t team_desc, team_rows, team_lab[PICK_TEAMS], team_title;
+    uint32_t grp_desc, grp_rows, grp_lab[PICK_GROUPS], grp_title;
     uint32_t pl_desc, pl_rows, pl_lab[PICK_MAX], pl_rec[PICK_MAX], pl_title;
     int pl_n, team;
     uint32_t ask;                     /* the confirm box's text */
@@ -52,6 +57,8 @@ static struct {
 static const char *const k_pk_pos[17] = { "QB", "K", "P", "WR", "CB", "FS", "SS", "HB", "FB", "TE", "OLB", "MLB", "C", "G", "T", "DT", "DE" };
 static const char *const k_pk_pos_long[17] = { "Quarterback", "Kicker", "Punter", "Wide Receiver", "Cornerback", "Free Safety", "Strong Safety",
     "Halfback", "Fullback", "Tight End", "Outside Linebacker", "Middle Linebacker", "Center", "Guard", "Tackle", "Defensive Tackle", "Defensive End" };
+static const char *const k_pk_group[PICK_GROUPS] = { "Quarterbacks", "Running Backs", "Wide Receivers", "Tight Ends", "Offensive Line",
+    "Defensive Line", "Linebackers", "Defensive Backs", "Kickers and Punters" };
 /* the roster's order: offence, defence, kickers */
 static const int k_pk_order[17] = { 0, 7, 8, 3, 9, 14, 13, 12, 16, 15, 10, 11, 4, 5, 6, 1, 2 };
 
@@ -226,18 +233,58 @@ static void pick_open(uint32_t fsm)
     gcall(sub_0006E390, fsm, s_pk.team_desc);
 }
 
-/* a team: its roster, by position (offence, defence, kickers) then overall */
+/* A team: its position groups (the game's lists show 32 rows at most, a roster has 53+). */
+static int pk_group(unsigned pos)
+{
+    static const signed char g[17] = { 0, 8, 8, 2, 7, 7, 7, 1, 1, 3, 6, 6, 4, 4, 4, 5, 5 };
+    return pos < 17 ? g[pos] : -1;
+}
+
 static void pick_team(uint32_t fsm, int t)
 {
     uint32_t slot = pk_team_slot(t), cnt, j;
+    int have[PICK_GROUPS] = { 0 }, g, n = 0;
+    char b[STR_CHARS], nick[32];
+    if (!slot || !pk_mycareer_ready(fsm, "team")) return;
+    cnt = MEM8(slot + 0x11Cu);
+    for (j = 0; j < cnt && j < 0x46u; j++) {
+        uint32_t rec = res_ptr(slot + 4u * j);
+        if (rec && pk_group(MEM8(rec + 0x35u) & 0x1Fu) >= 0) have[pk_group(MEM8(rec + 0x35u) & 0x1Fu)]++;
+    }
+    for (g = 0; g < PICK_GROUPS; g++) {
+        uint32_t row = s_pk.grp_rows + 0x34u * (uint32_t)n, r;
+        if (!have[g]) continue;
+        snprintf(b, sizeof b, "%s (%d)", k_pk_group[g], have[g]);
+        h_put(s_pk.grp_lab[n], b);
+        for (r = 0; r < 0x34u; r += 4) MEM32(row + r) = 0;
+        MEM32(row + 0x00u) = 9;
+        MEM32(row + 0x04u) = s_pk.grp_lab[n];
+        MEM32(row + 0x28u) = PICK_GROUP_FN + 4u * (uint32_t)g;
+        n++;
+    }
+    MEM32(s_pk.grp_rows + 0x34u * (uint32_t)n) = 3;
+    s_pk.team = t;
+    wtoa(res_ptr(slot + 0x104u), nick, sizeof nick);
+    snprintf(b, sizeof b, "%s Roster", nick);
+    h_put(s_pk.grp_title, b);
+    pk_desc(s_pk.grp_desc, s_pk.grp_title, s_pk.grp_rows);
+    sound(SND_SELECT);
+    fprintf(stderr, "[MCPICK] team %d %s: %u players in %d position groups\n", t, nick, cnt, n);
+    if (n) gcall(sub_0006E390, fsm, s_pk.grp_desc);
+}
+
+/* a position group of the team: its players by position, then overall */
+static void pick_group(uint32_t fsm, int grp)
+{
+    uint32_t slot = pk_team_slot(s_pk.team), cnt, j;
     int n = 0, i, k;
     int ovr[PICK_MAX];
     char b[STR_CHARS], first[32], last[32], nick[32];
-    if (!slot || !pk_mycareer_ready(fsm, "team")) return;
+    if (!slot || grp < 0 || grp >= PICK_GROUPS || !pk_mycareer_ready(fsm, "group")) return;
     cnt = MEM8(slot + 0x11Cu);
     for (j = 0; j < cnt && j < 0x46u && n < PICK_MAX; j++) {
         uint32_t rec = res_ptr(slot + 4u * j);
-        if (!rec || (MEM8(rec + 0x35u) & 0x1Fu) > 16u) continue;
+        if (!rec || pk_group(MEM8(rec + 0x35u) & 0x1Fu) != grp) continue;
         s_pk.pl_rec[n] = rec;
         ovr[n] = pk_overall(rec);
         n++;
@@ -252,6 +299,7 @@ static void pick_team(uint32_t fsm, int t)
         }
         s_pk.pl_rec[k + 1] = r; ovr[k + 1] = o;
     }
+    if (n > PICK_LIST_ROWS) { fprintf(stderr, "[MCPICK] %d players in the group: the list shows the first %d\n", n, PICK_LIST_ROWS); n = PICK_LIST_ROWS; }
     for (i = 0; i < n; i++) {
         uint32_t rec = s_pk.pl_rec[i], row = s_pk.pl_rows + 0x34u * (uint32_t)i, r;
         unsigned pos = MEM8(rec + 0x35u) & 0x1Fu, num = (MEM32(rec + 0x20u) >> 3) & 0x7Fu;
@@ -266,15 +314,13 @@ static void pick_team(uint32_t fsm, int t)
     }
     MEM32(s_pk.pl_rows + 0x34u * (uint32_t)n) = 3;
     s_pk.pl_n = n;
-    s_pk.team = t;
     wtoa(res_ptr(slot + 0x104u), nick, sizeof nick);
-    snprintf(b, sizeof b, "%s Roster", nick);
+    snprintf(b, sizeof b, "%s %s", nick, k_pk_group[grp]);
     h_put(s_pk.pl_title, b);
     pk_desc(s_pk.pl_desc, s_pk.pl_title, s_pk.pl_rows);
     sound(SND_SELECT);
-    fprintf(stderr, "[MCPICK] team %d %s: %d players\n", t, nick, n);
-    if (!n) return;
-    gcall(sub_0006E390, fsm, s_pk.pl_desc);
+    fprintf(stderr, "[MCPICK] team %d %s, %s: %d players\n", s_pk.team, nick, k_pk_group[grp], n);
+    if (n) gcall(sub_0006E390, fsm, s_pk.pl_desc);
 }
 
 /* a player: the game's confirm box, then the career */
@@ -329,6 +375,10 @@ static void pick_install(void)
     s_pk.team_rows = h_alloc(0x34u * (PICK_TEAMS + 1u), 4);
     s_pk.team_title = h_wstr("Choose Team");
     for (i = 0; i < PICK_TEAMS; i++) s_pk.team_lab[i] = h_buf("");
+    s_pk.grp_desc = h_alloc(MH_ROW, 4);
+    s_pk.grp_rows = h_alloc(0x34u * (PICK_GROUPS + 1u), 4);
+    s_pk.grp_title = h_buf("");
+    for (i = 0; i < PICK_GROUPS; i++) s_pk.grp_lab[i] = h_buf("");
     s_pk.pl_desc = h_alloc(MH_ROW, 4);
     s_pk.pl_rows = h_alloc(0x34u * (PICK_MAX + 1u), 4);
     s_pk.pl_title = h_buf("");

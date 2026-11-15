@@ -2877,6 +2877,7 @@ static void mh_fn(void)
     else if (off == 0xC04u) mirror_next(fsm);
     else if (off == 0xC10u) pick_open(fsm);                              /* MyCareer > Play as a current player */
     else if (off >= 0xD00u && off < 0xD80u) pick_team(fsm, (int)((off - 0xD00u) / 4u));
+    else if (off >= 0xD80u && off < 0xDC0u) pick_group(fsm, (int)((off - 0xD80u) / 4u));
     else if (off >= 0xE00u) pick_player(fsm, (int)((off - 0xE00u) / 4u));
     else {
         int scr = (int)((off - 0x800u) / 0x40u), row = (int)(((off - 0x800u) % 0x40u) / 4u);
