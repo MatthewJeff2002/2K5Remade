@@ -238,7 +238,10 @@ static bool write_manifest(const std::string &dir, const std::string &id,
     {   /* unchanged: leave the file alone (this ran every 2.5 s for every
          * save, each time a write-through replace -- disk traffic during play) */
         auto m = read_manifest(dir);
-        if (m["format"] == "1" && m["container"] == id && m["type"] == trim(type) && m["name"] == trim(name))
+        /* A tombstoned entry must be rewritten even when the other four keys
+         * match, so that a save the game created again clears its tombstone. */
+        if (m["format"] == "1" && m["container"] == id && m["type"] == trim(type) &&
+            m["name"] == trim(name) && !m.count("deleted"))
             return true;
     }
     std::string tmp = join(dir, ".nfl2k5-save.ini.tmp");
@@ -254,6 +257,34 @@ static bool write_manifest(const std::string &dir, const std::string &id,
     }
     return true;
 }
+
+/* Deleting a save in the game removed its UDATA container and the library put
+ * it straight back, because the mirror only ever copied the newer side and had
+ * no notion of a delete (2026-11-27: measured -- the delete itself commits,
+ * then import_library recreates the container 2.5 s later). A container the
+ * game removed is tombstoned here instead, so the delete stands. The library
+ * copy is kept on disk, untouched; only the re-import stops. write_manifest
+ * clears the tombstone if the game ever writes that container again, which is
+ * what makes an overwrite (delete, then write) safe. */
+static void tombstone_library_entry(const std::string &dir)
+{
+    auto m = read_manifest(dir);
+    if (m.count("deleted")) return;
+    m["deleted"] = "1";
+    std::string tmp = join(dir, ".nfl2k5-save.ini.tmp");
+    std::ofstream f(tmp, std::ios::trunc);
+    if (!f) return;
+    for (const auto &kv : m) f << kv.first << "=" << kv.second << "\n";
+    f.close();
+    std::string dst = join(dir, ".nfl2k5-save.ini");
+    if (!MoveFileExA(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+        DeleteFileA(tmp.c_str());
+}
+
+/* Containers seen present in UDATA while this process has been running. Only
+ * one of these going missing means the game deleted it; a container that was
+ * never there is an ordinary import. */
+static std::set<std::string> g_seen_containers;
 
 static bool same_file(const std::string &a, const std::string &b)
 {
@@ -670,6 +701,7 @@ static void mirror_udata(const std::string &base, const std::string &udata)
         if (!valid_container_id(id)) continue;
         std::string src = join(udata, id);
         if (!is_file(join(src, "SAVEGAME.DAT"))) continue;
+        g_seen_containers.insert(id);     /* present now: a later absence is a delete */
         std::string type = read_utf16_value(join(src, "TYPE"), nullptr);
         const SaveKind *kind = kind_for_code(type);
         if (!kind) continue;
@@ -717,6 +749,15 @@ static void import_library(const std::string &base, const std::string &udata)
                 id = xbox_save_folder(unique);
             }
             std::string dst = join(udata, id);
+            /* The game deleted this save: do not put it back. */
+            if (m.count("deleted") && !is_dir(dst))
+                continue;
+            if (!m.count("deleted") && g_seen_containers.count(id) && !is_dir(dst)) {
+                fprintf(stderr, "[SAVE-LIBRARY] \"%s\" was deleted in the game; "
+                                "keeping the library copy but not restoring it\n", folder.c_str());
+                tombstone_library_entry(src);
+                continue;
+            }
             make_dirs(dst);
             std::string effective_type = read_utf16_value(join(src, "TYPE"), nullptr);
             const SaveKind *existing_kind = kind_for_code(effective_type);
@@ -856,6 +897,15 @@ static DWORD WINAPI worker(void *)
 extern "C" void nfl2k5_save_library_start(const char *save_root)
 {
     if (!save_root || !*save_root || g_worker) return;
+    /* NFL2K5_SAVE_LIBRARY=0 keeps the library entirely out of the way, so a
+     * save problem can be measured against the game's own behaviour. The
+     * library mirrors UDATA <-> saves\<kind> and had no notion of a delete,
+     * so import_library resurrected any container the game removed. */
+    { const char *on = getenv("NFL2K5_SAVE_LIBRARY");
+      if (on && on[0] == '0') {
+          fprintf(stderr, "[SAVE-LIBRARY] disabled by NFL2K5_SAVE_LIBRARY=0\n");
+          return;
+      } }
     g_save_root = save_root;
     sync_once();
     g_worker = CreateThread(NULL, 0, worker, NULL, 0, NULL);
