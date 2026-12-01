@@ -987,6 +987,13 @@ static DWORD WINAPI worker(void *)
 extern "C" void nfl2k5_save_library_start(const char *save_root)
 {
     if (!save_root || !*save_root || g_worker) return;
+    {   /* NFL2K5_SAVE_LIBRARY=0: the game's own save behaviour and nothing else. */
+        const char *on = getenv("NFL2K5_SAVE_LIBRARY");
+        if (on && on[0] == '0') {
+            fprintf(stderr, "[SAVE-LIBRARY] disabled by NFL2K5_SAVE_LIBRARY=0\n");
+            return;
+        }
+    }
     g_save_root = save_root;
     sync_once();
     g_worker = CreateThread(NULL, 0, worker, NULL, 0, NULL);
