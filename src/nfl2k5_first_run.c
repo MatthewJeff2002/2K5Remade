@@ -25,7 +25,7 @@
 #pragma comment(lib, "dbghelp.lib")
 
 #ifndef NFL2K5_RELEASE_VERSION
-#define NFL2K5_RELEASE_VERSION "0.8.2"
+#define NFL2K5_RELEASE_VERSION "0.8.3"
 #endif
 
 extern char *xbox_user_path(const char *rel, char *out, size_t n);
