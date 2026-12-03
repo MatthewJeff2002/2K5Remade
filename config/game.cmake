@@ -74,6 +74,14 @@ else()
     # features merged from the pre-SDL3 build (2026-10-29)
     src/nfl2k5_eras_capture.c src/nfl2k5_eras.c src/nfl2k5_eras_menu.c src/nfl2k5_eras_launch.c src/nfl2k5_eras_office.c src/nfl2k5_eras_draftshow.c src/nfl2k5_eras_playoffs.c src/nfl2k5_eras_awards.c src/nfl2k5_eras_rollover.c src/nfl2k5_eras_depth.c src/nfl2k5_eras_sheets.c src/nfl2k5_eras_draft.c src/nfl2k5_eras_draft_sheets.c src/nfl2k5_eras_draft_room.c src/nfl2k5_eras_module.c src/nfl2k5_coach_mode.c src/nfl2k5_broadcast_cam.c src/nfl2k5_ballscan.c src/nfl2k5_moment_audio.c src/nfl2k5_plugin_host.c src/nfl2k5_json.c src/nfl2k5_walk_diag.c src/nfl2k5_exit_menu.c src/nfl2k5_mycareer_home.c src/nfl2k5_mycareer_models.c src/nfl2k5_mycareer_hud.c src/nfl2k5_rivals.c src/nfl2k5_sandbox.cpp src/nfl2k5_sandbox_menu.c src/nfl2k5_sandbox_world.c src/nfl2k5_sandbox_actors.c src/nfl2k5_sandbox_pose.c src/nfl2k5_sandbox_ui.cpp
     ${NFL2K5_GENERATED})
+  # The version a player can read back. nfl2k5_first_run.c carries it on
+  # Windows and is not built here, so the Android and Linux builds had no
+  # version in them at all: a bug report could not say which build it was
+  # from. Set NFL2K5_VERSION when building a release.
+  if(NOT DEFINED NFL2K5_VERSION)
+    set(NFL2K5_VERSION "0.8.4")
+  endif()
+  target_compile_definitions(NFL2K5 PRIVATE NFL2K5_RELEASE_VERSION="${NFL2K5_VERSION}")
   target_include_directories(NFL2K5 PRIVATE src/platform/posix "${NFL2K5_GEN_DIR}" src external/xemu-src/util/miniz)
   # Broadcast presentation: the real one on Android (HTML packages through
   # the Android PresentationHost, NDK media decode, SDL3 playback; linked
