@@ -74,11 +74,21 @@ run(os.path.join(bt, "aapt2" + exe), "link", "-I", android_jar, "--manifest", os
 srcs = glob.glob(os.path.join(a.sdl, "android-project", "app", "src", "main", "java", "**", "*.java"), recursive=True)
 srcs += glob.glob(os.path.join(app, "java", "**", "*.java"), recursive=True)
 srcs += glob.glob(os.path.join(work, "gen", "**", "*.java"), recursive=True)
+src_list = os.path.join(work, "sources.txt")   # see the note on d8's @file below
+with open(src_list, "w", encoding="utf-8") as f:
+    f.write("\n".join(s.replace("\\", "/") for s in srcs))
 run(os.path.join(java_bin, "javac" + exe), "--release", "11", "-nowarn", "-encoding", "UTF-8", "-classpath", android_jar,
-    "-d", os.path.join(work, "classes"), *srcs)
+    "-d", os.path.join(work, "classes"), "@" + src_list)
 classes = glob.glob(os.path.join(work, "classes", "**", "*.class"), recursive=True)
+# Through a file, not the command line: SDL's Java glue has grown past the
+# ~32k character limit Windows puts on a command line, and d8 failed the
+# whole build with "The command line is too long". javac and d8 both read
+# arguments from an @file, one per line.
+class_list = os.path.join(work, "classes.txt")
+with open(class_list, "w", encoding="utf-8") as f:
+    f.write("\n".join(c.replace("\\", "/") for c in classes))
 run(os.path.join(bt, "d8" + bat), "--release", "--min-api", "28", "--lib", android_jar,
-    "--output", os.path.join(work, "dex"), *classes)
+    "--output", os.path.join(work, "dex"), "@" + class_list)
 
 # 3. native libraries
 libs = {}

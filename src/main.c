@@ -1627,6 +1627,13 @@ int main(int argc, char **argv)
             }
         }
     }
+#ifdef NFL2K5_RELEASE_VERSION
+    /* The same first line Windows writes. nfl2k5_first_run.c carries the
+     * version there and is not built for Android, so a phone's log had no
+     * version in it at all and a report could not say which build it came
+     * from -- with two release lines running at once, that matters. */
+    fprintf(stderr, "[BOOT] ESPN NFL 2K5 PC %s\n", NFL2K5_RELEASE_VERSION);
+#endif
     android_pick_root();
     fprintf(stderr, "[ANDROID] game folder %s\n", getenv("NFL2K5_ROOT"));
     {   /* Android's record of how the previous run ended (DeviceReport.java), beside the log and in it */

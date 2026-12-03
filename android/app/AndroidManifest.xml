@@ -2,8 +2,8 @@
 <!-- NFL 2K5 for Android phones, tablets, Fire TV and Google TV (android/build-apk.ps1). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nfl2k5.pc"
-    android:versionCode="1"
-    android:versionName="0.1-android-test"
+    android:versionCode="804"
+    android:versionName="0.8.4"
     android:installLocation="auto">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="35" />
