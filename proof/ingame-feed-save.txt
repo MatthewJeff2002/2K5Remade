@@ -1,0 +1,16 @@
+version=2
+games=1
+gamesw=2
+clock=1562
+unseen=0
+team=49ers
+salary=4020000
+rivalsw=2
+post=0|3|30|41|3|Sec 112 Lifer|@Sec11249ers|Rivalry week. Dante Stills and the Cardinals are next. Circle it.
+post=0|0|35|3721|620|49ers Locker Room|@49ersLockerRoom|Welcome to the 49ers, First Last. Let's work.
+post=0|0|43|3135|447|49ers Locker Room|@49ersLockerRoom|Rivalry goal met: No sacks by Stills. Checked off.
+post=0|0|51|4980|553|49ers Locker Room|@49ersLockerRoom|Rivalry goal met: No picks by Stills. Checked off.
+post=1|0|1493|4155|519|49ers Locker Room|@49ersLockerRoom|Final: Cardinals 3, 49ers 0. First Last: 32 yards, no touchdowns, no picks.
+post=1|3|1497|54|6|Sec 112 Lifer|@Sec11249ers|Tough loss. Last can't do it all by himself.
+post=1|1|1522|380|34|Renee Castillo|@RCastilloBeat|First Last was hard to find against the Cardinals: 32 yards, no touchdowns, no picks. Something to watch next week.
+post=1|4|1562|31|6|Cardinals Nation|@CardinalsNation|Thanks for the gift, Last. 32 yards, no touchdowns, no picks!

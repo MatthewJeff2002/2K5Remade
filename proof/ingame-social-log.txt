@@ -1,0 +1,13 @@
+[SOCIAL] career "First Last 2004-1-1 pos0": 0 posts, 0 games, file D:\claude-overflow\mycareer-social-work\root\saves\mycareer-home\social\First_Last_2004-1-1_pos0.feed.txt
+[SOCIAL] post Sec 112 Lifer (@Sec11249ers): Rivalry week. Dante Stills and the Cardinals are next. Circle it.  [41 likes, 3 reposts]
+[SOCIAL] post 49ers Locker Room (@49ersLockerRoom): Welcome to the 49ers, First Last. Let's work.  [3721 likes, 620 reposts]
+[MCHOME] final whistle: week 2, 49ers 0 - 3 Arizona Cardinals, MyPlayer group Quarterback, stats 5 14 32 0 0 22
+[RIVALS] final whistle: 53 of 53 opposing match players matched to the 53 on the roster; league week now 2, the game's 2
+[SOCIAL] post 49ers Locker Room (@49ersLockerRoom): Rivalry goal met: No sacks by Stills. Checked off.  [3135 likes, 447 reposts]
+[SOCIAL] post 49ers Locker Room (@49ersLockerRoom): Rivalry goal met: No picks by Stills. Checked off.  [4980 likes, 553 reposts]
+[SOCIAL]   score -0.9 (Quarterback, lost) -> grade 1, stat line "32 yards, no touchdowns, no picks"
+[SOCIAL] game week 2 vs Cardinals: Final: Cardinals 3, 49ers 0.
+[SOCIAL] post 49ers Locker Room (@49ersLockerRoom): Final: Cardinals 3, 49ers 0. First Last: 32 yards, no touchdowns, no picks.  [4155 likes, 519 reposts]
+[SOCIAL] post Sec 112 Lifer (@Sec11249ers): Tough loss. Last can't do it all by himself.  [54 likes, 6 reposts]
+[SOCIAL] post Renee Castillo (@RCastilloBeat): First Last was hard to find against the Cardinals: 32 yards, no touchdowns, no picks. Something to watch next week.  [380 likes, 34 reposts]
+[SOCIAL] post Cardinals Nation (@CardinalsNation): Thanks for the gift, Last. 32 yards, no touchdowns, no picks!  [31 likes, 6 reposts]

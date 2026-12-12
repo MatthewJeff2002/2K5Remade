@@ -246,6 +246,19 @@ static void tx_r(const char *s, float x, float y, uint32_t argb)
     text(w, 0, x - tw * 0.5f, y, argb);
 }
 
+/* text whose left edge is at x (a feed reads left to right; the same width measure) */
+static void tx_l(const char *s, float x, float y, uint32_t argb)
+{
+    uint32_t w, f = MEM32(0x00A90ECCu);
+    float tw;
+    if (s_w.wn >= (int)(sizeof s_w.w / sizeof s_w.w[0]) || !s_w.w[0] || !f) return;
+    w = s_w.w[s_w.wn++];
+    h_put(w, s);
+    tw = (float)(int32_t)gcall(sub_00049410, f, w);
+    if (tw < 0.0f || tw > 640.0f) tw = 0.0f;
+    text(w, 0, x + tw * 0.5f, y, argb);
+}
+
 /* text centred on x, moved in so it stays between lo and hi (the panel's text area) */
 static void tx_fit(const char *s, float x, float y, float lo, float hi, uint32_t argb)
 {
@@ -528,6 +541,7 @@ static void drill_attempt_done(void)
     s_w.flash_until = GetTickCount() + 4000u;
     if (medal >= 2) meter_add(M_COACH, 1);
     career_save();
+    if (medal == 3) so_practice_gold(d->name);
     fprintf(stderr, "[MCHOME] drill %s attempt %d: score %.1f -> %s, pay %d%%, trust x%.2f, +%d points (week %d/%d, bank %d)\n",
             d->name, s_w.attempts, s_w.score, mname[medal], pct, trust, pts, s_c.wk_earned, WEEK_CAP, s_c.sp);
     s_w.score = 0.0f;
@@ -1097,6 +1111,7 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     p->valid = 1;
     fprintf(stderr, "[MCHOME] final whistle: week %d, %s %d - %d %s, MyPlayer group %s, stats %.0f %.0f %.0f %.0f %.0f %.0f\n",
             p->week, p->me, p->us, p->them, p->opp, k_group_name[p->group], p->v[0], p->v[1], p->v[2], p->v[3], p->v[4], p->v[5]);
+    so_score(p->us, p->them);                               /* the feed's final score (rivals_final -> rv_game posts the game) */
     rivals_final(side, p->won);
 }
 
@@ -1254,6 +1269,14 @@ static void postgame_answer(int pick)
     if (a->bonus[pick]) { s_c.sp += a->bonus[pick]; s_c.sp_total += a->bonus[pick]; }
     week_flag_set(s_w.pg.place, WF_POSTGAME);              /* this game's interview and presser have given their changes */
     if (s_w.panel == P_PRESSER) rivals_presser_answered(s_w.qi, pick);
+    {   /* the feed: the most newsworthy answer of the day is quoted when the presser ends */
+        const char *topic = NULL;
+        if (s_w.panel == P_PRESSER && s_w.qi == 1) topic = "on his own game";
+        else if (s_w.panel == P_PRESSER && s_w.qi == 2)
+            topic = s_c.agent_req == 2 ? "on the trade talk" : s_c.meter[M_HAPPY] < 35 ? "on his role" : "on his contract";
+        else if (s_w.panel == P_PRESSER && s_w.qi >= 3) topic = "on his rival";
+        so_press_answer(topic, a->a[pick], a->d[pick][0], a->d[pick][2]);
+    }
     career_save();
     call_line(2 + (s_w.panel == P_PRESSER), "answer", a->a[pick]);
     fprintf(stderr, "[MCHOME] %s answer \"%s\": coach %+d team %+d fans %+d happy %+d, bonus %d -> %d/%d/%d/%d\n",
@@ -1468,6 +1491,7 @@ static void panel_open(int p)
     if (p == P_INTERVIEW || p == P_PRESSER) { s_w.qi = 0; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
     if (p == P_INTERVIEW) { memset(s_w.sum, 0, sizeof s_w.sum); interview_build(); }
     if (p == P_PRESSER) { presser_build(); press_preload(); }
+    if (p == P_SOCIAL) so_panel_opened();            /* the newest post on top; opening it is reading it */
     if (p == P_FILM) { s_w.qi = 0; s_w.chosen = -1; if (!film_build()) snprintf(s_w.msg, sizeof s_w.msg, "No film yet: the schedule is not set."); }
     if (p != P_NONE) MH_LOG("panel %d\n", p);
 }
@@ -1519,10 +1543,14 @@ static int panel_frame(uint32_t fsm)
                 snprintf(s_w.msg, sizeof s_w.msg, "%s %d -> %d  (-%d point%s)", k_rating[a], r, r + 1, c, c == 1 ? "" : "s");
                 fprintf(stderr, "[MCHOME] upgrade %s %d -> %d for %d points (left %d), record %08X +%02X\n", k_rating[a], r, r + 1, c, s_c.sp, rec,
                         0x36 + a);
+                so_rating(k_rating[a], r + 1);
                 sound(SND_SELECT);
             }
         }
         break; }
+    case P_SOCIAL:
+        so_panel_frame(edge);
+        break;
     case P_RIVALS:
     case P_TEXTS:
         rivals_panel_frame(edge);
@@ -1538,7 +1566,7 @@ static int panel_frame(uint32_t fsm)
                 sound(SND_SELECT);
                 s_w.panel = P_NONE;
                 if (was == P_INTERVIEW && s_w.pg.valid) panel_open(P_PRESSER);     /* the presser follows */
-                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); press_screen_close(); }
+                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); press_screen_close(); so_press_done(); }
             }
             break;
         }
@@ -1582,6 +1610,7 @@ static int panel_frame(uint32_t fsm)
                     s_c.sp += pts; s_c.sp_total += pts;
                     if (pts) meter_add(M_COACH, s_w.film_right >= total ? 3 : 1);
                     career_save();
+                    if (s_w.film_right >= total) so_film_perfect(total);
                     snprintf(s_w.msg, sizeof s_w.msg, "%d of %d right: +%d point%s%s", s_w.film_right, total, pts, pts == 1 ? "" : "s",
                              pts ? ", and the coaches noticed" : "");
                     fprintf(stderr, "[MCHOME] film room: %d/%d right, +%d points, coach trust %d\n", s_w.film_right, total, pts, s_c.meter[M_COACH]);
@@ -3137,6 +3166,7 @@ static void panel_rects(void)
 {
     int m;
     if (!s_w.panel) return;
+    if (s_w.panel == P_SOCIAL) { so_panel_rects(); return; }
     if (s_w.panel >= P_RIVALS) { rivals_panel_rects(); return; }
     if (s_w.panel == P_PRESSER && s_w.press_wait) { press_cover_rect(); return; }    /* the home under the fade, nothing else */
     if (s_w.panel == P_PRESSER && s_h.host) {
@@ -3209,6 +3239,7 @@ static void panel_text(void)
     int i, n;
     s_w.wn = 0;
     if (!s_w.panel) return;
+    if (s_w.panel == P_SOCIAL) { so_panel_text(); return; }
     if (s_w.panel >= P_RIVALS) { rivals_panel_text(); return; }
     if (s_w.panel == P_PRESSER && press_cover() >= 0.5f) {   /* black: only the title card */
         float a = press_cover();

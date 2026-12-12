@@ -385,7 +385,10 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
     char opp[48], me_name[48] = "";
     uint32_t rec = me_rec();
     rv_label(sw, wl, sizeof wl);
+    char was[RV_TRACK][72];                    /* the rivals before this game: the feed reports the new ones */
+    int nwas = 0;
     if (rv_done(&s_rv, sw)) { RV_LOG("week %d already counted (%s)\n", sw, src); return; }
+    for (i = 0; i < s_rv.n && nwas < RV_TRACK; i++) if (s_rv.r[i].active) snprintf(was[nwas++], sizeof was[0], "%s", s_rv.r[i].key);
     rv_team_name(team, opp, sizeof opp);
     if (rec) { char f[32], l[32]; rec_name(rec, 0x10, f, sizeof f); rec_name(rec, 0x14, l, sizeof l); snprintf(me_name, sizeof me_name, "%c. %s", f[0], l); }
     (void)my_idx;
@@ -427,6 +430,7 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
         if (e.head[0] && ((e.dominated && e.heat >= 12) || e.torched)) rv_news(&s_rv, sw, "%s: %s.", outlet[(wk + hits) % 4], e.head);
         hits++;
     }
+    so_after_game(sw, my_result, me, opp);          /* the Social feed: the final, his line, the reactions (before the goals: same week) */
     /* the rivalry week's goals */
     if (s_rv.ngoal && s_rv.goal_team == team) {
         /* paid once per place on the career's timeline (careers.ini wk_<place> flags, like the drills and
@@ -448,6 +452,7 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
             if (gl->result > 0 && !paid_before) { s_c.sp += gl->reward; s_c.sp_total += gl->reward; }
             if (gl->result > 0 && paid_before) rv_news(&s_rv, sw, "Rivalry goal met again: %s (paid the first time).", gl->text);
             else rv_news(&s_rv, sw, gl->result > 0 ? "Rivalry goal met: %s. +%d attribute points." : "Rivalry goal missed: %s.", gl->text, gl->reward);
+            so_rival_goal(gl->text, gl->result > 0, opp);
             RV_LOG("  goal \"%s\": %s%s (place %d)\n", gl->text, gl->result > 0 ? "MET" : "missed",
                    gl->result > 0 ? (paid_before ? " (paid before on this timeline: not again)" : " (points paid)") : "", s_rv.goal_place);
         }
@@ -455,6 +460,20 @@ static void rv_game(int sw, int team, int my_result, const float *me, const RvSh
         career_save();
     }
     rv_rank(&s_rv);
+    for (i = 0; i < s_rv.n; i++) {                  /* the feed: a rival this game made */
+        const RvRival *r = &s_rv.r[i];
+        int j;
+        if (!r->active || r->kind != RV_KIND_PLAYER) continue;
+        for (j = 0; j < nwas; j++) if (!strcmp(was[j], r->key)) break;
+        if (j < nwas) continue;
+        for (j = 0; j < s_rvn; j++) if (s_rvp[j].have && !strcmp(s_rvp[j].key, r->key)) break;
+        {
+            RvEvent e;
+            memset(&e, 0, sizeof e);
+            if (j < s_rvn) rv_events(g, &s_rvp[j], me, sh, wl, me_name, opp, &e);
+            so_new_rival(e.head, r->name, r->team_name);
+        }
+    }
     rv_mark_done(&s_rv, sw);
     if (s_rv.snap_sw == sw) { s_rv.nsnap = 0; s_rv.snap_sw = 0; s_rv.snap_team = -1; }
     s_rvlast.valid = 1; s_rvlast.sw = sw; s_rvlast.team = team;
@@ -566,6 +585,7 @@ static void rivals_on_home(void)
                         sh.att = me[RV_ATT] >= 15.0f ? 1.0f : 0.0f; sh.car = me[RV_CAR] >= 10.0f ? 1.0f : 0.0f; sh.all_ints = me[RV_ATT] >= 15.0f;
                     }
                     RV_LOG("season stats: team this game %.0f pass attempts, %.0f carries, %.0f interceptions thrown\n", tm[0], tm[1], tm[2]);
+                    so_score(us, them);
                     rv_game(sw0, o0, us > them ? 1 : us < them ? -1 : 0, me, &sh, "season stats");
                 }
             } else RV_LOG("snapshot of week %d is %d weeks old: dropped\n", sw0, week - w0);
@@ -657,6 +677,7 @@ static void rivals_on_home(void)
             }
         }
         s_rvt.rival = rv_active_on_team(&s_rv, oi);
+        if (s_rvt.rival >= 0) so_rivalry_week(sw, s_rv.r[s_rvt.rival].name, s_rvt.opp);   /* the feed, once for the week */
         if (s_rv.snap_sw != sw || s_rv.snap_team != oi) {    /* the fallback's snapshot */
             rv_roster(oi);
             s_rv.nsnap = 0;
