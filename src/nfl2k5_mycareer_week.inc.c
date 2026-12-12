@@ -616,8 +616,11 @@ static void play_to_slots(int group, int kind, int yards, int td, int mine, doub
  * 2026-11-11, t103/t106): +0x28 the ball's spot along the field (field units, 91.44 a yard: 1828.8
  * at the snap, 1428.4 after a 4.4-yard gain toward the line to gain), +0x58 the yards to go (it
  * only moves on a first down), +0xAC the catch target's record while the ball is in the air and
- * caught (cleared at the whistle). The carrier actor ([[0xE602EC]+0x1A4]) holds
- * the passer or runner during the play and is cleared at the whistle too. */
+ * caught (cleared at the whistle). In the play state [0xE602EC], +0x1A4 is the actor that took
+ * the snap (the QB) for the whole play, and +0x1AC the actor holding the ball now: the center,
+ * then the QB, then the runner after a handoff (measured 2026-12-12, practice RB Dive: +0x1AC went
+ * McCarthy -> Skattebo while +0x1A4 stayed McCarthy; +0x80 the tackled runner). Both are cleared at
+ * the whistle. The carrier is the ball holder, else the snap taker. */
 #define PLAY_RESULT 0x00E602D4u
 static uint32_t s_whistle_carrier;              /* the last record the ball was with during the play */
 static uint32_t s_play_target;                  /* the last catch target during the play */
@@ -628,7 +631,8 @@ static uint32_t carrier_record(void)
 {
     uint32_t ds = MEM32(0x00E602ECu), actor, rec;
     if (ds < 0x10000u || ds >= 0x04000000u) return 0;
-    actor = MEM32(ds + 0x1A4u);
+    actor = MEM32(ds + 0x1ACu);                    /* the ball holder (the runner after a handoff) */
+    if (actor < 0x10000u || actor >= 0x04000000u) actor = MEM32(ds + 0x1A4u);   /* the snap taker */
     if (actor < 0x10000u || actor >= 0x04000000u) return 0;
     rec = MEM32(actor + 0x3Cu);
     return rec >= 0x10000u && rec < 0x04000000u ? rec : 0;
