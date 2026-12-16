@@ -69,7 +69,7 @@ else()
     src/nfl2k5_team_files.c src/nfl2k5_video_menu.c src/nfl2k5_mod_packs.c src/nfl2k5_pack_install.c src/nfl2k5_local_music.cpp
     src/nfl2k5_save_library.cpp src/nfl2k5_discord.cpp src/interp/x86_interp.c src/interp/interp_setup.c
     "${NFL2K5_FUNC_RANGES}" external/xemu-src/util/miniz/miniz.c src/nfl2k5_wma_encode.cpp
-    src/presentation/webview2_host.cpp src/presentation/portraits.cpp
+    src/presentation/webview2_host.cpp src/presentation/portraits.cpp src/nfl2k5_mycareer_crib.cpp
     src/platform/posix/win32_game_compat.c src/platform/posix/stb_impl.c
     # features merged from the pre-SDL3 build (2026-10-29)
     src/nfl2k5_eras_capture.c src/nfl2k5_eras.c src/nfl2k5_eras_menu.c src/nfl2k5_eras_launch.c src/nfl2k5_eras_office.c src/nfl2k5_eras_draftshow.c src/nfl2k5_eras_playoffs.c src/nfl2k5_eras_awards.c src/nfl2k5_eras_rollover.c src/nfl2k5_eras_depth.c src/nfl2k5_eras_sheets.c src/nfl2k5_eras_draft.c src/nfl2k5_eras_draft_sheets.c src/nfl2k5_eras_draft_room.c src/nfl2k5_eras_module.c src/nfl2k5_coach_mode.c src/nfl2k5_broadcast_cam.c src/nfl2k5_ballscan.c src/nfl2k5_moment_audio.c src/nfl2k5_plugin_host.c src/nfl2k5_json.c src/nfl2k5_walk_diag.c src/nfl2k5_exit_menu.c src/nfl2k5_mycareer_home.c src/nfl2k5_mycareer_models.c src/nfl2k5_mycareer_hud.c src/nfl2k5_rivals.c src/nfl2k5_sandbox.cpp src/nfl2k5_sandbox_menu.c src/nfl2k5_sandbox_world.c src/nfl2k5_sandbox_actors.c src/nfl2k5_sandbox_pose.c src/nfl2k5_sandbox_ui.cpp
