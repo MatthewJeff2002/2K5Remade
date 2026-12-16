@@ -143388,6 +143388,8 @@ void sub_00313520(void)
     #define fp_st1() fp_st(1)
 
 loc_00313520: ;
+    /* NFL2K5-GENPATCH:MC_PASS_RELEASE */
+    { extern void nfl2k5_mc_pass_release(uint32_t); nfl2k5_mc_pass_release(MEM32(esp + 8)); }
     PUSH32(esp, ebp);
     ebp = esp;
     g_ebp = ebp; /* publish frame for frameless callees */

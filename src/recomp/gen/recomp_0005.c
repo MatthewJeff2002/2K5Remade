@@ -16725,6 +16725,8 @@ void sub_000B7450(void)
     #define fp_st1() fp_st(1)
 
 loc_000B7450: ;
+    /* NFL2K5-GENPATCH:MC_PASS_TARGET */
+    { extern uint32_t nfl2k5_mc_pass_target(uint32_t, uint32_t, uint32_t); edx = nfl2k5_mc_pass_target(ecx, edx, esp); }
     PUSH32(esp, ebp);
     ebp = esp;
     g_ebp = ebp; /* publish frame for frameless callees */

@@ -2404,7 +2404,7 @@ static void ev_draw(void)
     {
         uint32_t ui = gcall(sub_00069180, 0, 0);
         gcall(sub_0002AC80, ui, 0);
-        if (s_h.top == SCR_HUB) rect(0.0f, 392.0f, 640.0f, 60.0f, 0xA0000000u);
+        if (s_h.top == SCR_HUB && !week_talk()) rect(0.0f, 392.0f, 640.0f, 60.0f, 0xA0000000u);
         if (s_h.top == SCR_HUB && !s_h.shop && !week_panel()) { rect(0.0f, 22.0f, 320.0f, 28.0f, 0x90000000u); rect(320.0f, 22.0f, 40.0f, 28.0f, 0x48000000u); rivals_hub_rects(); }
         if (s_h.top == SCR_HUB && s_h.shop) rect(40.0f, 40.0f, 560.0f, 360.0f, 0xC8101014u);
         if (s_h.top == SCR_HUB && week_panel() && !s_h.leaving) panel_rects();
