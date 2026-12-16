@@ -1088,6 +1088,20 @@ PATCHES = [
 """),
     ("SND_STATE_ONCE", "sub_0003DBC0", "eax = MEM32(ebx + 0xA6D864);", "after", """    if (eax != nfl2k5_snd_state) { extern uint32_t nfl2k5_snd_state_once(uint32_t, uint32_t, uint32_t, uint32_t); eax = nfl2k5_snd_state_once(ebx, nfl2k5_snd_state, eax, edi); }
 """),
+    # sub_000B7450 releases a pass (ecx the passer, edx the receiver's actor).
+    # MyCareer receiver drills: the CPU quarterback throws to the MyPlayer when
+    # he is out on his route (src/nfl2k5_mycareer_week.inc.c); otherwise the
+    # receiver is left alone.
+    ("MC_PASS_TARGET", "sub_000B7450", "loc_000B7450: ;", "after", """\
+    { extern uint32_t nfl2k5_mc_pass_target(uint32_t, uint32_t, uint32_t); edx = nfl2k5_mc_pass_target(ecx, edx, esp); }
+"""),
+    # sub_00313520 is the throw's release (animation event, [esp+8] the
+    # passer): the receiver chosen at [[passer+0x10]+0xD0] gives the lead spot
+    # and the pass. Same drills: the receiver is changed there first, so the
+    # ball is led to the MyPlayer.
+    ("MC_PASS_RELEASE", "sub_00313520", "loc_00313520: ;", "after", """\
+    { extern void nfl2k5_mc_pass_release(uint32_t); nfl2k5_mc_pass_release(MEM32(esp + 8)); }
+"""),
     ("SND_STATE_DECL_DC60", "sub_0003DC60", "RECOMP_INTERP_GATE(0x0003DC60u);", "after", """    uint32_t nfl2k5_snd_state = 0;
 """),
     ("SND_STATE_FIRST_DC60", "sub_0003DC60", "_fas = (int32_t)(int32_t)(_fa); _fbs = (int32_t)(int32_t)(_fb); /* cmp MEM32(ebx + 0xA6D864), 1 (32-bit) */", "after", """    nfl2k5_snd_state = _fa;   /* SND_STATE_ONCE: the state the buffer is picked by */

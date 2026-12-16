@@ -115,7 +115,7 @@ static void script_sticks(XBOX_GAMEPAD *g)
 
 static WORD file_press(BYTE analog[8])
 {
-    static char queue[64][8];
+    static char queue[64][16];
     static int head, tail;
     static Uint64 next_check, step_start;
     static int pressing;
@@ -139,7 +139,7 @@ static WORD file_press(BYTE analog[8])
             fclose(f);
             remove(path);
             for (tok = SDL_strtok_r(buf, " ,\r\n\t", &ctx); tok; tok = SDL_strtok_r(NULL, " ,\r\n\t", &ctx)) {
-                if (strlen(tok) < 8 && (tail + 1) % 64 != head) {
+                if (strlen(tok) < 16 && (tail + 1) % 64 != head) {
                     strcpy(queue[tail], tok);
                     tail = (tail + 1) % 64;
                 }
@@ -155,12 +155,20 @@ static WORD file_press(BYTE analog[8])
      * ARM64 VM draws a frame a second; a 200 ms press fell between polls) */
     static int hold = -1;
     if (hold < 0) { const char *h = getenv("NFL2K5_PRESS_HOLD_MS"); hold = h && atoi(h) > 0 ? atoi(h) : 200; }
-    if (!pressing && now - step_start >= (Uint64)(hold + 50)) {
+    /* "down/90": this press is held 90 ms (a menu that auto-repeats under the default hold) */
+    int this_hold = hold;
+    {
+        const char *sl = strchr(queue[head], '/');
+        if (sl && atoi(sl + 1) > 0) this_hold = atoi(sl + 1);
+    }
+    if (!pressing && now - step_start >= (Uint64)(this_hold + 50)) {
         pressing = 1;
         step_start = now;
     }
     if (pressing) {
-        const char *name = queue[head];
+        char name[16];
+        snprintf(name, sizeof name, "%s", queue[head]);
+        if (strchr(name, '/')) *strchr(name, '/') = 0;
         if (!strcmp(name, "start")) buttons |= 0x10;
         else if (!strcmp(name, "back")) buttons |= 0x20;
         else if (!strcmp(name, "back+r3")) buttons |= 0xA0;      /* the audio report combo */
@@ -188,7 +196,7 @@ static WORD file_press(BYTE analog[8])
             else if (name[2] == 'u') s_script_stick[k + 1] = 32767;
             else if (name[2] == 'd') s_script_stick[k + 1] = -32767;
         }
-        if (now - step_start >= (Uint64)hold) {
+        if (now - step_start >= (Uint64)this_hold) {
             pressing = 0;
             s_script_f5 = 0;
             memset(s_script_stick, 0, sizeof s_script_stick);

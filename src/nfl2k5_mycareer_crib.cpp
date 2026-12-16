@@ -461,6 +461,46 @@ bool skip_material(const std::string &m)
     return l.find("shadow") != std::string::npos || l.find("reflect") != std::string::npos || l.find("scissor") != std::string::npos;
 }
 
+/* A submesh's triangles, from the NV2A push words its draw copies (+0x78, count +0x7C). */
+template <class F> void submesh_tris(const View &v, size_t so, uint32_t nv, F emit)
+{
+    const uint8_t *b = v.b;
+    long c = v.rel(so + 0x78);
+    uint32_t words = u16(b, so + 0x7C);
+    if (c < 0 || (size_t)c + words * 4 > v.sys) return;
+    size_t cur = (size_t)c, end = cur + words * 4;
+    uint32_t mode = 0;
+    std::vector<uint32_t> idx;
+    auto flush = [&]() {
+        auto tri = [&](uint32_t a, uint32_t bb, uint32_t cc) {
+            if (a == bb || bb == cc || a == cc || a >= nv || bb >= nv || cc >= nv) return;
+            emit(a, bb, cc);
+        };
+        size_t n = idx.size();
+        if (mode == 5) for (size_t i = 0; i + 2 < n; i += 3) tri(idx[i], idx[i + 1], idx[i + 2]);
+        else if (mode == 6) for (size_t i = 0; i + 2 < n; i++) { if (i & 1) tri(idx[i + 1], idx[i], idx[i + 2]); else tri(idx[i], idx[i + 1], idx[i + 2]); }
+        else if (mode == 7 || mode == 10) for (size_t i = 1; i + 1 < n; i++) tri(idx[0], idx[i], idx[i + 1]);
+        else if (mode == 8) for (size_t i = 0; i + 3 < n; i += 4) { tri(idx[i], idx[i + 1], idx[i + 2]); tri(idx[i], idx[i + 2], idx[i + 3]); }
+        else if (mode == 9) for (size_t i = 0; i + 3 < n; i += 2) { tri(idx[i], idx[i + 1], idx[i + 2]); tri(idx[i + 1], idx[i + 3], idx[i + 2]); }
+        idx.clear(); mode = 0;
+    };
+    while (cur < end) {
+        uint32_t hd = u32(b, cur); cur += 4;
+        uint32_t meth = hd & 0x1FFC, cnt = hd >> 18 & 0x7FF;
+        if ((hd & 0xE0030003u) != 0 && (hd & 0xE0030003u) != 0x40000000u) break;
+        if (cur + cnt * 4 > end) break;
+        for (uint32_t q = 0; q < cnt; q++) {
+            uint32_t a = u32(b, cur + q * 4);
+            if (meth == 0x17FC) { flush(); mode = a; }
+            else if (meth == 0x1800) { idx.push_back(a & 0xFFFF); idx.push_back(a >> 16); }
+            else if (meth == 0x1808) idx.push_back(a);
+            else if (meth == 0x1810) for (uint32_t z = 0; z <= (a >> 24); z++) idx.push_back((a & 0xFFFFFF) + z);
+        }
+        cur += cnt * 4;
+    }
+    flush();
+}
+
 /* Adds the shape at sh (or only its submeshes with material `only`) to the model. */
 void add_shape(const View &v, size_t sh, Model &m, std::map<long, int> &texmap, const char *only)
 {
@@ -521,40 +561,7 @@ void add_shape(const View &v, size_t sh, Model &m, std::map<long, int> &texmap, 
             }
             pr.tex = it->second;
         }
-        long c = v.rel(so + 0x78);
-        uint32_t words = u16(b, so + 0x7C);
-        if (c < 0 || (size_t)c + words * 4 > v.sys) continue;
-        size_t cur = (size_t)c, end = cur + words * 4;
-        uint32_t mode = 0;
-        std::vector<uint32_t> idx;
-        auto flush = [&]() {
-            auto tri = [&](uint32_t a, uint32_t bb, uint32_t cc) {
-                if (a == bb || bb == cc || a == cc || a >= nv || bb >= nv || cc >= nv) return;
-                pr.v.push_back(vert[a]); pr.v.push_back(vert[bb]); pr.v.push_back(vert[cc]);
-            };
-            size_t n = idx.size();
-            if (mode == 5) for (size_t i = 0; i + 2 < n; i += 3) tri(idx[i], idx[i + 1], idx[i + 2]);
-            else if (mode == 6) for (size_t i = 0; i + 2 < n; i++) { if (i & 1) tri(idx[i + 1], idx[i], idx[i + 2]); else tri(idx[i], idx[i + 1], idx[i + 2]); }
-            else if (mode == 7 || mode == 10) for (size_t i = 1; i + 1 < n; i++) tri(idx[0], idx[i], idx[i + 1]);
-            else if (mode == 8) for (size_t i = 0; i + 3 < n; i += 4) { tri(idx[i], idx[i + 1], idx[i + 2]); tri(idx[i], idx[i + 2], idx[i + 3]); }
-            else if (mode == 9) for (size_t i = 0; i + 3 < n; i += 2) { tri(idx[i], idx[i + 1], idx[i + 2]); tri(idx[i + 1], idx[i + 3], idx[i + 2]); }
-            idx.clear(); mode = 0;
-        };
-        while (cur < end) {
-            uint32_t hd = u32(b, cur); cur += 4;
-            uint32_t meth = hd & 0x1FFC, cnt = hd >> 18 & 0x7FF;
-            if ((hd & 0xE0030003u) != 0 && (hd & 0xE0030003u) != 0x40000000u) break;
-            if (cur + cnt * 4 > end) break;
-            for (uint32_t q = 0; q < cnt; q++) {
-                uint32_t a = u32(b, cur + q * 4);
-                if (meth == 0x17FC) { flush(); mode = a; }
-                else if (meth == 0x1800) { idx.push_back(a & 0xFFFF); idx.push_back(a >> 16); }
-                else if (meth == 0x1808) idx.push_back(a);
-                else if (meth == 0x1810) for (uint32_t z = 0; z <= (a >> 24); z++) idx.push_back((a & 0xFFFFFF) + z);
-            }
-            cur += cnt * 4;
-        }
-        flush();
+        submesh_tris(v, so, nv, [&](uint32_t i, uint32_t j, uint32_t k2) { pr.v.push_back(vert[i]); pr.v.push_back(vert[j]); pr.v.push_back(vert[k2]); });
         if (!pr.v.empty()) m.prims.push_back(std::move(pr));
     }
 }
@@ -1009,7 +1016,296 @@ bool build(const std::string &source, int team, const std::string &dir, const st
     return true;
 }
 
+/* ---- the stadiums ---------------------------------------------------------------------------
+ * The sideline interview stands in the stadium the game was played in (2026-12-15): the bundle
+ * <stadium code><d|a|n><d|r|s>.iff the match itself loads -- time of day, then dry, rain or snow --
+ * with the scenes "stadium", "field" and (outdoors) "cityscape", and the loose texture "sky".
+ * Their shapes: stream 0 the position (3 floats), stream 1 a BGRA colour with the light baked in
+ * and two int16 texture coordinates (scale and offset at shape +0x30); node matrices are the
+ * identity; centimetres, y up, z along the field, x across it, right-handed.
+ * The stands' material "crowd" has no texture: the match composes it from people. So do we, from
+ * the same pictures, <team code><h|a><d|r><n|s>.iff (r: rain or snow; s: stadium 48 only): TXTR p001.. (people, one strip
+ * of poses each) and seat; a pose is 16 x 64, four 16 x 16 tiles downwards, each with its smaller
+ * levels (344 texels), A1R5G5B5 swizzled with x and y changed over. */
+struct Baked { std::vector<float> v; Image tex; int flags = 0; };
+constexpr int kBaked = 0x40, kBlend = 0x80;       /* HS_MESH_BAKED, HS_MESH_BLEND (xbox_hostscene.h) */
+
+bool person_at(const Res &r, uint32_t frame, uint32_t *out /* 16 x 64 */)
+{
+    View v{ r.b.data(), r.sys, r.b.size() };
+    size_t o = r.sys + (size_t)frame * 4 * 344 * 2;
+    if (o + 4 * 344 * 2 > v.size) return false;
+    static std::vector<uint32_t> map;
+    if (map.empty()) unswizzle_index(16, 16, map);
+    for (int t = 0; t < 4; t++)
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) {
+                uint16_t c = u16(v.b, o + t * 688 + map[(size_t)x * 16 + y] * 2u);
+                out[(t * 16 + y) * 16 + x] = (uint32_t)((c >> 10 & 31) * 255 / 31) | (uint32_t)((c >> 5 & 31) * 255 / 31) << 8 |
+                                             (uint32_t)((c & 31) * 255 / 31) << 16 | (c & 0x8000 ? 0xFF000000u : 0u);
+            }
+    return true;
+}
+
+/* The 256 x 256 picture of the stands: 16 places across, 4 rows of them. */
+bool crowd_atlas(const std::string &file, Image &img)
+{
+    std::vector<uint8_t> d;
+    if (!read_file(file, d)) { fprintf(stderr, "[MCCRIB] crowd %s not found\n", file.c_str()); return false; }
+    std::map<std::string, Res> r;
+    for (size_t off = 0, next = 0; off + 0x20 <= d.size(); off += next) {
+        Res x;
+        next = 0;
+        if (!memcmp(d.data() + off, "TXTR", 4)) {
+            if (!res_decode(d.data() + off, d.size() - off, x, &next)) break;
+            View v{ x.b.data(), x.sys, x.b.size() };
+            std::string nm = v.wstr(v.rel(0x10));
+            if (nm == "seat" || (nm.size() == 4 && nm[0] == 'p')) r[nm] = std::move(x);
+        } else { uint32_t st = u32(d.data(), off + 4); if (!st) break; next = 0x20 + (size_t)st; }
+        if (!next) break;
+    }
+    std::vector<const Res *> people;
+    const Res *seat = nullptr;
+    for (auto &e : r) { if (e.first == "seat") seat = &e.second; else people.push_back(&e.second); }
+    if (people.empty()) return false;
+    img.w = img.h = 256; img.px.assign(256 * 256, 0);
+    uint32_t seed = 0x2545F491u, q[16 * 64];
+    auto rnd = [&](uint32_t n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; };
+    size_t last = 99;
+    for (int c = 0; c < 64; c++) {
+        int cx = (c & 15) * 16, cy = (c >> 4) * 64;
+        auto put = [&]() { for (int i = 0; i < 16 * 64; i++) if (q[i] >> 24) img.px[(size_t)(cy + i / 16) * 256 + cx + i % 16] = q[i]; };
+        if (seat && person_at(*seat, 0, q)) put();
+        if (rnd(100) < 7) continue;                     /* an empty seat here and there */
+        size_t k = rnd((uint32_t)people.size());
+        if (k == last) k = (k + 1) % people.size();     /* no twins side by side */
+        last = k;
+        uint32_t frames = (uint32_t)((people[k]->b.size() - people[k]->sys) / (4 * 344 * 2));
+        if (frames && person_at(*people[k], rnd(frames), q)) put();
+    }
+    fprintf(stderr, "[MCCRIB] crowd %s: %zu people%s\n", file.c_str(), people.size(), seat ? ", a seat" : "");
+    return true;
+}
+
+struct StadiumLoad {
+    std::vector<Baked> out;
+    Image crowd; bool has_crowd = false, snow = false;
+    size_t tris = 0;
+    float white[3] = { 0.9f, 0.9f, 0.9f };                  /* the field's paint in this light: its border's */
+};
+
+void stadium_scene(const Res &r, const std::string &scene, StadiumLoad &L)
+{
+    View v{ r.b.data(), r.sys, r.b.size() };
+    const uint8_t *b = v.b;
+    long desc = v.rel(0x14);
+    if (desc < 0 || (size_t)desc + 0x54 > v.sys) return;
+    uint32_t ns = u32(b, (size_t)desc + 0x2C), nmat = u32(b, (size_t)desc + 0x1C);
+    long st = v.rel((size_t)desc + 0x30), mtab = v.rel((size_t)desc + 0x20);
+    if (st < 0 || mtab < 0) return;
+    std::vector<int> group(nmat, -2);                   /* material -> L.out index, -1 not drawn */
+    const bool field = scene == "field";
+    for (uint32_t i = 0; i < ns; i++) {
+        size_t sh = (size_t)st + i * 0x100;
+        if (sh + 0x100 > v.sys) break;
+        uint32_t nv = u16(b, sh + 0x4C), nsub = u16(b, sh + 0x54), s0 = u16(b, sh + 0xC4), s1 = u16(b, sh + 0xC6);
+        long p0 = v.rel(sh + 0xD4), p1 = v.rel(sh + 0xD8), stab = v.rel(sh + 0x70);
+        float uvc[4];
+        memcpy(uvc, b + sh + 0x30, 16);
+        if (p0 < 0 || p1 < 0 || stab < 0 || s0 < 12 || s1 < 8 || (u32(b, sh + 0x84) & 0xFF) != 0x32) continue;
+        if ((size_t)p0 + (size_t)nv * s0 > v.sys || (size_t)p1 + (size_t)nv * s1 > v.sys) continue;
+        for (uint32_t k = 0; k < nsub; k++) {
+            size_t so = (size_t)stab + k * 0x80;
+            uint32_t mi = u16(b, so);
+            if (so + 0x80 > v.sys || mi >= nmat) continue;
+            size_t mo = (size_t)mtab + mi * 0x80;
+            uint32_t colour = u32(b, mo + 0x18);
+            if (group[mi] == -2) {
+                std::string m = v.wstr(v.rel(mo));
+                /* what a finished regular-season game does not show, and the other weather's gear */
+                static const char *const no[] = { "playoff_logo", "AFC_shield", "NFC_shield", "yellow_line", "nozwrite_tarpflat" };
+                bool drop = false;
+                for (const char *x : no) if (m == x) drop = true;
+                if (m == "Snow" || m == "Heater" || m == "Bench_cold") drop = !L.snow;
+                if (m == "Fan" || m == "Bench_warm" || m == "Ice_bags") drop = L.snow;
+                if (!m.compare(0, 6, "digit_")) drop = true;      /* the clock and the score: switched off */
+                group[mi] = -1;
+                if (drop) continue;
+                Baked g;
+                g.flags = kBaked;
+                long t = v.rel(mo + 0x30);
+                if (m == "crowd" && L.has_crowd) g.tex = L.crowd;
+                else if (m == "crowd") continue;
+                else if (m == "jumbo_tron") { g.tex.w = g.tex.h = 1; g.tex.px.assign(1, 0xFF181410u); }
+                else if (t < 0 || !tex_decode(v, (size_t)t, g.tex)) { g.tex.w = g.tex.h = 1; g.tex.px.assign(1, 0xFFFFFFFFu); }
+                if (!m.compare(0, 8, "nozwrite")) g.flags |= kBlend;
+                else {                                  /* soft edges everywhere (lines, logos on the grass): blended, not cut */
+                    size_t soft = 0;
+                    for (uint32_t px : g.tex.px) if ((px >> 24) > 24 && (px >> 24) < 232) soft++;
+                    if (field && soft * 8 > g.tex.px.size()) g.flags |= kBlend;
+                }
+                group[mi] = (int)L.out.size();
+                L.out.push_back(std::move(g));
+            }
+            if (group[mi] < 0) continue;
+            Baked &g = L.out[group[mi]];
+            /* the field's pieces lie on one another: each material a little over the one before it */
+            float lift = field ? 0.0015f * (float)(i * 8 + (mi & 7)) : 0.0f;
+            float mr = (colour >> 16 & 255) / 255.0f, mg = (colour >> 8 & 255) / 255.0f, mb = (colour & 255) / 255.0f;
+            const size_t first = g.v.size();
+            submesh_tris(v, so, nv, [&](uint32_t a0, uint32_t a1, uint32_t a2) {
+                for (uint32_t ix : { a0, a1, a2 }) {
+                    float p[3];
+                    memcpy(p, b + p0 + (size_t)ix * s0, 12);
+                    const uint8_t *q = b + p1 + (size_t)ix * s1;
+                    g.v.insert(g.v.end(), { -p[2] * 0.01f, p[1] * 0.01f + lift, -p[0] * 0.01f,
+                        q[2] / 255.0f * mr, q[1] / 255.0f * mg, q[0] / 255.0f * mb,
+                        (int16_t)u16(q, 4) / 32767.0f * uvc[0] + uvc[2], (int16_t)u16(q, 6) / 32767.0f * uvc[1] + uvc[3] });
+                }
+                L.tris++;
+            });
+            if (field && g.v.size() > first && v.wstr(v.rel(mo)) == "border") for (int c = 0; c < 3; c++) L.white[c] = g.v[first + 3 + c];
+        }
+    }
+}
+
+/* The sky: the loose picture (zenith at the top, horizon at the bottom, seamless sideways) twice
+ * around a dome behind the farthest hills. */
+void stadium_sky(Image &&img, StadiumLoad &L)
+{
+    Baked g;
+    const float R = 5000.0f;
+    const int N = 48, M = 10;
+    g.flags = kBaked;
+    g.tex = std::move(img);
+    for (uint32_t &px : g.tex.px) px |= 0xFF000000u;
+    auto at = [&](int i, int j) {
+        float az = 6.2831853f * (float)i / N, el = -0.06f + 1.63f * (float)j / M, t = 1.0f - (float)j / M;
+        g.v.insert(g.v.end(), { R * cosf(el) * sinf(az), R * sinf(el), R * cosf(el) * cosf(az), 1.0f, 1.0f, 1.0f,
+                                2.0f * (float)i / N, 0.004f + 0.992f * t });
+    };
+    for (int i = 0; i < N; i++)
+        for (int j = 0; j < M; j++) { at(i, j); at(i + 1, j); at(i + 1, j + 1); at(i, j); at(i + 1, j + 1); at(i, j + 1); }
+    L.out.push_back(std::move(g));
+}
+
+/* The blades: the height (alpha) of the bundle's "detail_normal" over the grass, as light and dark. */
+void stadium_grass(const Image &img, StadiumLoad &L)
+{
+    Baked g;
+    const float h = 0.03f, hx = 60.0f, hz = 28.0f, tile = 3.2f;
+    g.flags = kBaked | kBlend;
+    g.tex.w = img.w; g.tex.h = img.h; g.tex.px.resize(img.px.size());
+    double mean = 0;
+    for (uint32_t p : img.px) mean += p >> 24;
+    mean /= (double)std::max<size_t>(1, img.px.size());
+    for (size_t i = 0; i < img.px.size(); i++) {
+        float d = (float)(img.px[i] >> 24) - (float)mean;
+        uint32_t a = (uint32_t)std::min(72.0f, fabsf(d) * 0.62f);
+        g.tex.px[i] = (d > 0 ? 0x009CE0A0u : 0x00041004u) | a << 24;
+    }
+    const float q[6][2] = { { -1, -1 }, { 1, -1 }, { 1, 1 }, { -1, -1 }, { 1, 1 }, { -1, 1 } };
+    for (auto &c : q) g.v.insert(g.v.end(), { c[0] * hx, h, c[1] * hz, L.white[0], L.white[1], L.white[2], c[0] * hx / tile, c[1] * hz / tile * 2.0f });
+    L.out.push_back(std::move(g));
+}
+
+/* The yard lines, which the match paints itself and the bundle leaves out: a line every five
+ * yards between the sidelines, the goal lines twice as wide, and a hash every yard at both
+ * sidelines and at the two inbound spots (18 ft 6 in apart). */
+void stadium_lines(StadiumLoad &L)
+{
+    Baked g;
+    const float yd = 0.9144f, edge = 26.6667f * yd, h = 0.028f;
+    g.flags = kBaked | kBlend;
+    g.tex.w = g.tex.h = 1; g.tex.px.assign(1, 0xE6FFFFFFu);
+    auto box = [&](float x, float hw, float z0, float z1) {
+        const float q[6][2] = { { x - hw, z0 }, { x + hw, z0 }, { x + hw, z1 }, { x - hw, z0 }, { x + hw, z1 }, { x - hw, z1 } };
+        for (auto &c : q) g.v.insert(g.v.end(), { c[0], h, c[1], L.white[0], L.white[1], L.white[2], 0.5f, 0.5f });
+    };
+    for (int y = -50; y <= 50; y++) {
+        float x = (float)y * yd;
+        if (y % 5 == 0) { box(x, y == 50 || y == -50 ? 0.1f : 0.055f, -edge, edge); continue; }
+        for (float z : { -edge + 0.55f, -2.82f, 2.82f, edge - 0.55f }) box(x, 0.055f, z - 0.3f, z + 0.3f);
+    }
+    L.out.push_back(std::move(g));
+}
+
+bool stadium_build(const std::string &file, const std::string &crowd, bool snow, StadiumLoad &L)
+{
+    std::vector<uint8_t> d;
+    if (!read_file(file, d)) { fprintf(stderr, "[MCCRIB] stadium %s not found\n", file.c_str()); return false; }
+    L.snow = snow;
+    L.has_crowd = !crowd.empty() && crowd_atlas(crowd, L.crowd);
+    Image sky, detail;
+    bool field = false, bowl = false, grass = false;
+    for (size_t off = 0, next = 0; off + 0x20 <= d.size(); off += next) {
+        Res r;
+        next = 0;
+        bool scne = !memcmp(d.data() + off, "SCNE", 4), txtr = !memcmp(d.data() + off, "TXTR", 4);
+        if (!scne && !txtr) { uint32_t st = u32(d.data(), off + 4); if (!st) break; next = 0x20 + (size_t)st; continue; }
+        if (!res_decode(d.data() + off, d.size() - off, r, &next) || !next) break;
+        View v{ r.b.data(), r.sys, r.b.size() };
+        std::string nm = v.wstr(v.rel(0x10));
+        if (scne && (nm == "stadium" || nm == "field" || nm == "cityscape")) {
+            stadium_scene(r, nm, L);
+            if (nm == "field") field = true;
+            if (nm == "stadium") bowl = true;
+        } else if (txtr && v.rel(0x14) >= 0) {
+            if (nm == "sky") tex_decode(v, (size_t)v.rel(0x14), sky);
+            if (nm == "detail_normal") grass = tex_decode(v, (size_t)v.rel(0x14), detail);
+        }
+    }
+    if (!field || !bowl) { fprintf(stderr, "[MCCRIB] stadium %s: no %s scene\n", file.c_str(), bowl ? "field" : "stadium"); return false; }
+    if (sky.w) stadium_sky(std::move(sky), L);
+    if (!snow) { if (grass) stadium_grass(detail, L); stadium_lines(L); }
+    L.out.erase(std::remove_if(L.out.begin(), L.out.end(), [](const Baked &g) { return g.v.empty(); }), L.out.end());
+    return true;
+}
+
 } // namespace
+
+#ifndef MC_CRIB_CLI
+extern "C" int xbox_HostMeshAdd(const float *pnu, int nverts, const uint32_t *rgba, int tw, int th, int mat);
+extern "C" int xbox_HostMeshSet(int id, const float *pnu, int nverts, const uint32_t *rgba, int tw, int th, int mat);
+
+/* The stadium `code` ("s15") at time d/a/n and in weather d/r/s as host meshes, the home fans of
+ * team `fans` ("19") in its stands. Metres, left-handed as the host scene: its x is the stadium's
+ * -z, its z the stadium's -x (the home bench side is +z), the origin midfield. The mesh ids go to
+ * ids (the same ids every time: a new stadium takes the last one's); returns how many, 0 when the
+ * disc has no such stadium. Any thread. */
+extern "C" int mc_stadium_load(const char *code, char tod, char wx, const char *fans, int *ids, int max)
+{
+    static std::vector<int> pool;
+    static std::string have;
+    static int nhave;
+    std::lock_guard<std::recursive_mutex> g(g_lock);
+    std::string file = std::string(code) + tod + wx + ".iff", crowd;
+    if (fans && *fans) crowd = std::string(fans) + 'h' + (wx == 'd' ? 'd' : 'r') + (strcmp(code, "s48") ? 'n' : 's') + ".iff";
+    if (have != file + crowd) {
+        DWORD t0 = GetTickCount();
+        StadiumLoad L;
+        size_t n = 0;
+        have.clear();
+        if (!stadium_build(file, crowd, wx == 's', L)) return 0;
+        for (Baked &b : L.out) {
+            int nv = (int)(b.v.size() / 8);
+            if ((int)n >= max) { fprintf(stderr, "[MCCRIB] stadium: more than %d materials\n", max); break; }
+            if (n < pool.size()) { if (!xbox_HostMeshSet(pool[n], b.v.data(), nv, b.tex.px.data(), b.tex.w, b.tex.h, b.flags)) return 0; }
+            else {
+                int id = xbox_HostMeshAdd(b.v.data(), nv, b.tex.px.data(), b.tex.w, b.tex.h, b.flags);
+                if (id < 0) return 0;
+                pool.push_back(id);
+            }
+            n++;
+        }
+        have = file + crowd;
+        nhave = (int)n;
+        fprintf(stderr, "[MCCRIB] stadium %s: %zu meshes, %zu triangles in %lu ms\n", file.c_str(), n, L.tris, (unsigned long)(GetTickCount() - t0));
+    }
+    for (int i = 0; i < nhave && i < max; i++) ids[i] = pool[i];
+    return std::min(nhave, max);
+}
+#endif
 
 /* The cached glTF's path for a Crib source (made from the disc the first time); 0 when the
  * disc does not have it. team: the 0..31 team index of team-coloured looks. */
@@ -1041,6 +1337,18 @@ int main(int argc, char **argv)
     if (argc < 4) { fprintf(stderr, "usage: mc_crib_cli <root> <team> <source>...\n"); return 2; }
     SetCurrentDirectoryA(argv[1]);
     int ok = 0;
+    if (!strcmp(argv[2], "stadium") && argc > 5) {      /* <root> stadium s26nd.iff 26hdn.iff <out file>: the meshes, for a software render */
+        StadiumLoad L;
+        FILE *f;
+        if (!stadium_build(argv[3], argv[4], false, L) || !(f = fopen(argv[5], "wb"))) return 1;
+        for (Baked &b : L.out) {
+            int h[4] = { (int)(b.v.size() / 8), b.tex.w, b.tex.h, b.flags };
+            fwrite(h, 4, 4, f); fwrite(b.v.data(), 4, b.v.size(), f); fwrite(b.tex.px.data(), 4, b.tex.px.size(), f);
+        }
+        fclose(f);
+        printf("%zu meshes, %zu triangles\n", L.out.size(), L.tris);
+        return 0;
+    }
     for (int i = 3; i < argc; i++) {
         char p[MAX_PATH];
         if (mc_crib_model(argv[i], atoi(argv[2]), p, sizeof p)) { printf("%s\t%s\n", argv[i], p); ok++; }

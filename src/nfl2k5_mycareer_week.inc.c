@@ -18,7 +18,8 @@
  *    The game keeps no play-by-play or replay of games it simulated, so there is nothing to
  *    replay: the quiz says what it is built from.
  *  - After a MyCareer game (the final whistle, nfl2k5_mc_home_game_final from the Eras capture
- *    hook): a sideline interview with a fictional reporter, then a press conference with a
+ *    hook): a sideline interview with Suzy Kolber (the game's own ESPN sideline reporter; her
+ *    recorded lines from the disc where one fits), then a press conference with a
  *    fictional reporter of a fictional outlet. Questions come from the game's real stats; the
  *    answers move the meters, shown with arrows. Text only (no generated voices); every line
  *    goes through call_line() for a later voice player. */
@@ -171,6 +172,7 @@ typedef struct {
     uint32_t rec;
     double v[NSEL];
     char opp[40], me[40];
+    char stad[16], fans[8], tod, wx;   /* where it was played: the stadium's file code, the home team's, time of day, weather */
 } PostGame;
 
 typedef struct { char q[160]; char a[4][64]; int8_t d[4][4]; int bonus[4]; int na; } QA;
@@ -244,6 +246,19 @@ static void tx_r(const char *s, float x, float y, uint32_t argb)
     tw = (float)(int32_t)gcall(sub_00049410, f, w);
     if (tw < 0.0f || tw > 640.0f) tw = 0.0f;
     text(w, 0, x - tw * 0.5f, y, argb);
+}
+
+/* text whose left edge is at x (a feed reads left to right; the same width measure) */
+static void tx_l(const char *s, float x, float y, uint32_t argb)
+{
+    uint32_t w, f = MEM32(0x00A90ECCu);
+    float tw;
+    if (s_w.wn >= (int)(sizeof s_w.w / sizeof s_w.w[0]) || !s_w.w[0] || !f) return;
+    w = s_w.w[s_w.wn++];
+    h_put(w, s);
+    tw = (float)(int32_t)gcall(sub_00049410, f, w);
+    if (tw < 0.0f || tw > 640.0f) tw = 0.0f;
+    text(w, 0, x + tw * 0.5f, y, argb);
 }
 
 /* text centred on x, moved in so it stays between lo and hi (the panel's text area) */
@@ -528,6 +543,7 @@ static void drill_attempt_done(void)
     s_w.flash_until = GetTickCount() + 4000u;
     if (medal >= 2) meter_add(M_COACH, 1);
     career_save();
+    if (medal == 3) so_practice_gold(d->name);
     fprintf(stderr, "[MCHOME] drill %s attempt %d: score %.1f -> %s, pay %d%%, trust x%.2f, +%d points (week %d/%d, bank %d)\n",
             d->name, s_w.attempts, s_w.score, mname[medal], pct, trust, pts, s_c.wk_earned, WEEK_CAP, s_c.sp);
     s_w.score = 0.0f;
@@ -616,8 +632,11 @@ static void play_to_slots(int group, int kind, int yards, int td, int mine, doub
  * 2026-11-11, t103/t106): +0x28 the ball's spot along the field (field units, 91.44 a yard: 1828.8
  * at the snap, 1428.4 after a 4.4-yard gain toward the line to gain), +0x58 the yards to go (it
  * only moves on a first down), +0xAC the catch target's record while the ball is in the air and
- * caught (cleared at the whistle). The carrier actor ([[0xE602EC]+0x1A4]) holds
- * the passer or runner during the play and is cleared at the whistle too. */
+ * caught (cleared at the whistle). In the play state [0xE602EC], +0x1A4 is the actor that took
+ * the snap (the QB) for the whole play, and +0x1AC the actor holding the ball now: the center,
+ * then the QB, then the runner after a handoff (measured 2026-12-12, practice RB Dive: +0x1AC went
+ * McCarthy -> Skattebo while +0x1A4 stayed McCarthy; +0x80 the tackled runner). Both are cleared at
+ * the whistle. The carrier is the ball holder, else the snap taker. */
 #define PLAY_RESULT 0x00E602D4u
 static uint32_t s_whistle_carrier;              /* the last record the ball was with during the play */
 static uint32_t s_play_target;                  /* the last catch target during the play */
@@ -628,10 +647,102 @@ static uint32_t carrier_record(void)
 {
     uint32_t ds = MEM32(0x00E602ECu), actor, rec;
     if (ds < 0x10000u || ds >= 0x04000000u) return 0;
-    actor = MEM32(ds + 0x1A4u);
+    actor = MEM32(ds + 0x1ACu);                    /* the ball holder (the runner after a handoff) */
+    if (actor < 0x10000u || actor >= 0x04000000u) actor = MEM32(ds + 0x1A4u);   /* the snap taker */
     if (actor < 0x10000u || actor >= 0x04000000u) return 0;
     rec = MEM32(actor + 0x3Cu);
     return rec >= 0x10000u && rec < 0x04000000u ? rec : 0;
+}
+
+/* ---- receiver drills: the CPU quarterback looks for the MyPlayer ---------------------------
+ * In practice the user runs only his receiver; the CPU quarterback read the play as usual and
+ * threw to the others (a TE's Z Hitch Seam: 18 calls, never to him). The title's pass release
+ * sub_000B7450 (ecx the passer, edx the receiver's actor; it stores the receiver at [play
+ * state]+0x1B4, the catch then lands in [result]+0xAC) gets nfl2k5_mc_pass_target first (gen
+ * patch MC_PASS_TARGET): while a receiver drill is armed and the MyPlayer is out on his route
+ * (not blocking next to the passer), the throw goes to him. Actors: the list at [0xE60268] (next
+ * +0x30), +0x3C the player's match record, +0x18 the transform (position +0x30 x, +0x38 z, cm). */
+static uint32_t s_drill_copy;                   /* the MyPlayer's match copy (drill_service) */
+static uint32_t s_play_intended;                /* the record the last throw of the play went to */
+static int s_rx_targets, s_rx_catches, s_rx_drops, s_rx_forced;
+static int drill_wants_targets(void)
+{
+    const Drill *d;
+    if (!s_w.armed) return 0;
+    d = &k_drills[s_w.armed - 1];
+    return d->group == W_WR || d->group == W_TE || (d->group == W_RB && d->slot[0] == 6);
+}
+static uint32_t actor_of(uint32_t rec)
+{
+    uint32_t p = MEM32(0x00E60268u);
+    int n;
+    for (n = 0; n < 64 && p >= 0x10000u && p < 0x04000000u; n++, p = MEM32(p + 0x30u))
+        if (MEM32(p + 0x3Cu) == rec) return p;
+    return 0;
+}
+static int actor_xz(uint32_t a, float *x, float *z)
+{
+    uint32_t m = a ? MEM32(a + 0x18u) : 0;
+    if (m < 0x10000u || m >= 0x04000000u) return 0;
+    *x = MEMF(m + 0x30u); *z = MEMF(m + 0x38u);
+    return 1;
+}
+static void guest_callers(uint32_t esp, char *b, size_t n)
+{
+    uint32_t i;
+    size_t at = 0;
+    b[0] = 0;
+    for (i = 0; i < 96 && at + 10 < n; i++) {
+        uint32_t v = MEM32(esp + 4u * i);
+        if (v < 0x11000u || v >= 0x04000000u) continue;
+        if (MEM8(v - 5u) != 0xE8u && !(MEM8(v - 2u) == 0xFFu && (MEM8(v - 1u) & 0x38u) == 0x10u) &&
+            !(MEM8(v - 3u) == 0xFFu && (MEM8(v - 2u) & 0x38u) == 0x10u) && !(MEM8(v - 6u) == 0xFFu && (MEM8(v - 5u) & 0x38u) == 0x10u)) continue;
+        at += (size_t)snprintf(b + at, n - at, " %08X", v);
+    }
+}
+uint32_t nfl2k5_mc_pass_target(uint32_t passer, uint32_t target, uint32_t esp)
+{
+    static int force = -1;
+    uint32_t me, tr;
+    float mx, mz, px, pz, d2 = -1.0f;
+    char who[160];
+    if (force < 0) { const char *e = getenv("NFL2K5_MC_DRILL_FORCE"); force = !(e && *e == '0'); }
+    if (!s_h.on || !drill_wants_targets() || MEM32(FLOWS) != 14u || !s_drill_copy) return target;
+    me = actor_of(s_drill_copy);
+    tr = target >= 0x10000u && target < 0x04000000u ? MEM32(target + 0x3Cu) : 0;
+    if (me && actor_xz(me, &mx, &mz) && actor_xz(passer, &px, &pz)) d2 = (mx - px) * (mx - px) + (mz - pz) * (mz - pz);
+    if (s_h.log) {
+        if (esp) guest_callers(esp, who, sizeof who); else snprintf(who, sizeof who, " (the release)");
+        MH_LOG("drill throw: passer %08X -> %08X (rec %08X)%s, MyPlayer %08X %.0f cm away; callers%s\n", passer, target, tr,
+               tr && tr == s_drill_copy ? " = MyPlayer" : "", me, d2 >= 0.0f ? sqrtf(d2) : -1.0f, who);
+    }
+    /* out on a route: more than 5 yards from the passer when the ball comes out (a blocking
+     * tight end or a back in protection stays at his side) */
+    if (!force || !me || me == target || passer == me || d2 < 457.2f * 457.2f) return target;
+    if (MEM32(me + 0x38u) != MEM32(passer + 0x38u)) return target;      /* his team (the side object) */
+    s_rx_forced++;
+    fprintf(stderr, "[MCHOME] drill throw: to the MyPlayer (%08X) instead of %08X, %.0f yards from the passer\n", me, target,
+            sqrtf(d2) / 91.44f);
+    return me;
+}
+
+/* The throw's release (sub_00313520, an animation event; [esp+8] the passer's actor): the passer's
+ * command block [actor+0x10] holds the receiver it chose at +0xD0 and the kind at +0x100 (0x20 a
+ * pass, 1 not thrown). The release works out the lead spot from +0xD0 (sub_003100D0) and hands
+ * both to the pass (sub_000A0C20 -> sub_000B7450), so the receiver is changed here, before any of
+ * that: the ball is led to the MyPlayer, not only credited to him (gen patch MC_PASS_RELEASE). */
+void nfl2k5_mc_pass_release(uint32_t passer)
+{
+    uint32_t cmd, flags, tgt, to;
+    if (!s_h.on || !drill_wants_targets() || passer < 0x10000u || passer >= 0x04000000u) return;
+    cmd = MEM32(passer + 0x10u);
+    if (cmd < 0x10000u || cmd >= 0x04000000u) return;
+    flags = MEM32(cmd + 0x100u);
+    if (!(flags & 0x20u) || (flags & 1u)) return;           /* not a pass */
+    tgt = MEM32(cmd + 0xD0u);
+    if (tgt < 0x10000u || tgt >= 0x04000000u) return;
+    to = nfl2k5_mc_pass_target(passer, tgt, 0);
+    if (to != tgt) MEM32(cmd + 0xD0u) = to;
 }
 
 /* The pad poll (guest thread, every frame): a snap = the flow entering live play (14) and leaving
@@ -652,12 +763,17 @@ static void drill_service(void)
         if (copy != was) fprintf(stderr, "[MCHOME] drill: the MyPlayer's match copy %08X (record %08X, flow %u)\n", copy, s_w.rec, flow);
     }
     rec = copy;
+    s_drill_copy = copy;
     if (!rec) { s_w.flow_prev = flow; return; }
     d = &k_drills[s_w.armed - 1];
     if (flow != s_w.flow_prev && s_h.log) MH_LOG("drill flow %u -> %u\n", s_w.flow_prev, flow);
     if (s_w.in_play) {                          /* during the play: who has it, who it went to, the yards to go */
         uint32_t res = MEM32(PLAY_RESULT), c = carrier_record();
         if (c) s_whistle_carrier = c;
+        {   /* the throw's receiver ([play state]+0x1B4, an actor) while the ball is out */
+            uint32_t ds = MEM32(0x00E602ECu), ra = ds >= 0x10000u && ds < 0x04000000u ? MEM32(ds + 0x1B4u) : 0;
+            if (ra >= 0x10000u && ra < 0x04000000u && MEM32(ra + 0x3Cu) >= 0x10000u) s_play_intended = MEM32(ra + 0x3Cu);
+        }
         if (res >= 0x10000u && res < 0x04000000u) {
             uint32_t tg = MEM32(res + 0xACu);
             float togo = MEMF(res + 0x28u);
@@ -684,17 +800,27 @@ static void drill_service(void)
             if (moved == 0.0) {
                 char txt[96];
                 int yards, td, kind = play_parse(txt, sizeof txt, &yards, &td);
-                uint32_t who = kind == PK_COMP ? s_play_target : s_whistle_carrier;
+                /* a catch: the catcher; an incompletion or a pick: the throw's receiver; else the ball carrier */
+                uint32_t who = kind == PK_COMP ? (s_play_target ? s_play_target : s_play_intended)
+                             : kind == PK_INC || kind == PK_INT ? s_play_intended : s_whistle_carrier;
                 int mine = who && same_player(who, s_w.rec);
                 double pv[NSEL];
                 if (!yards && s_togo_set == 2) yards = (int)floorf((s_togo1 - s_togo0) * s_dir / 91.44f + 0.5f);   /* the line names no yards */
                 if (kind == PK_INC || kind == PK_INT) yards = 0;
                 play_to_slots(d->group, kind, yards, td, mine, pv);
                 for (k = 0; k < NSEL; k++) now[k] = s_w.snap0[k] + pv[k];
+                if (mine && (kind == PK_COMP || kind == PK_INC || kind == PK_INT)) {     /* the MyPlayer's targets */
+                    s_rx_targets++;
+                    if (kind == PK_COMP) s_rx_catches++; else if (kind == PK_INC) s_rx_drops++;
+                }
                 fprintf(stderr, "[MCHOME] drill practice play: \"%s\" -> kind %d, %d yards%s, %s %08X%s\n", txt, kind, yards,
-                        td ? ", touchdown" : "", kind == PK_COMP ? "target" : "carrier", who, mine ? " (MyPlayer)" : "");
+                        td ? ", touchdown" : "", kind == PK_COMP || kind == PK_INC || kind == PK_INT ? "target" : "carrier", who,
+                        mine ? " (MyPlayer)" : "");
+                if (drill_wants_targets())
+                    fprintf(stderr, "[MCHOME] drill receiving: %d targets, %d catches, %d incomplete (drops), %d throws sent to him\n",
+                            s_rx_targets, s_rx_catches, s_rx_drops, s_rx_forced);
             }
-            s_whistle_carrier = 0; s_play_target = 0; s_togo_set = 0;
+            s_whistle_carrier = 0; s_play_target = 0; s_play_intended = 0; s_togo_set = 0;
         }
         v = drill_value(d, now, s_w.snap0);
         s_w.score += v;
@@ -749,6 +875,8 @@ int nfl2k5_mc_home_drill_line(char *out, size_t n, char *sub, size_t ns)
 }
 
 static void drill_settings(uint32_t fsm, uint32_t desc);
+static void drill_pad_service(void);
+static int s_padset;                               /* this drill's Team Select had the pad put on the MyPlayer's side */
 void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points);
 static void panel_open(int p);
 #define MAIN_FSM 0x00A84B18u                       /* the front end's FSM (every [FSM] log line) */
@@ -1000,6 +1128,7 @@ void nfl2k5_mc_home_service(void)
         uint32_t idx = MEM32(MAIN_FSM + 0x100u);
         if (idx < 0x20u && MEM32(MAIN_FSM + idx * 8u) == SD_SCRIMMAGE) { s_w.configured = 1; drill_settings(MAIN_FSM, SD_SCRIMMAGE); }
     }
+    drill_pad_service();
     drill_service();
     play_log_service();
     rep_unload_service();
@@ -1050,6 +1179,9 @@ static void drill_start(uint32_t fsm, int d)
     s_w.armed = d + 1;
     s_w.rec = me_rec();
     s_w.snaps = s_w.attempts = s_w.in_play = s_w.earned = s_w.nlog = s_w.best_medal = 0;
+    s_rx_targets = s_rx_catches = s_rx_drops = s_rx_forced = 0;
+    s_drill_copy = 0;
+    s_padset = 0;
     s_w.score = 0.0f;
     s_w.flow_prev = MEM32(FLOWS);
     s_w.pending_result = 1;
@@ -1064,6 +1196,21 @@ static void drill_start(uint32_t fsm, int d)
 }
 
 /* ---- post-game: the final whistle ----------------------------------------------------------- */
+/* The stadium the match is in, as the match's own loader picks its bundle (sub_00062BE0): the
+ * stadium record [0xE5FE64] and its file code (+0x0C), the time of day [0xE60184] (1 afternoon,
+ * 2 night), rain or snow by the precipitation [0xE5FFAC] and the temperature [0xE5FFA4]. */
+static void stadium_of_match(PostGame *p, uint32_t home_team)
+{
+    uint32_t st = MEM32(0x00E5FE64u), t = MEM32(0x00E60184u);
+    p->stad[0] = p->fans[0] = 0; p->tod = 'd'; p->wx = 'd';
+    if (st < 0x10000u || st >= 0x04000000u) return;
+    wtoa(res_ptr(st + 0x0Cu), p->stad, sizeof p->stad);
+    if (home_team >= 0x10000u && home_team < 0x04000000u) wtoa(res_ptr(home_team + 0x10Cu), p->fans, sizeof p->fans);
+    p->tod = t == 1 ? 'a' : t == 2 ? 'n' : 'd';
+    if (MEMF(0x00E5FFACu) > 0.0f) p->wx = MEMF(0x00E5FFA4u) > 32.0f ? 'r' : 's';
+    fprintf(stderr, "[MCHOME] final whistle: stadium %s (%c%c), home team %s\n", p->stad, p->tod, p->wx, p->fans);
+}
+
 void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
 {
     uint32_t rec, opp_t, my_t;
@@ -1094,9 +1241,11 @@ void nfl2k5_mc_home_game_final(uint32_t home_points, uint32_t away_points)
     opp_t = MEM32((side ? 0x00E5FE6Cu : 0x00E5FE68u));
     team_label(opp_t >= 0x10000u && opp_t < 0x04000000u ? opp_t : 0, p->opp, sizeof p->opp);
     team_nick(my_t >= 0x10000u && my_t < 0x04000000u ? my_t : 0, p->me, sizeof p->me);
+    stadium_of_match(p, MEM32(0x00E5FE68u));      /* the home side, whose fans fill the stands */
     p->valid = 1;
     fprintf(stderr, "[MCHOME] final whistle: week %d, %s %d - %d %s, MyPlayer group %s, stats %.0f %.0f %.0f %.0f %.0f %.0f\n",
             p->week, p->me, p->us, p->them, p->opp, k_group_name[p->group], p->v[0], p->v[1], p->v[2], p->v[3], p->v[4], p->v[5]);
+    so_score(p->us, p->them);                               /* the feed's final score (rivals_final -> rv_game posts the game) */
     rivals_final(side, p->won);
 }
 
@@ -1120,12 +1269,162 @@ static void qa_add(QA *q, const char *a, int coach, int team, int fans, int happ
 }
 
 static const char *const k_reporters[][2] = {
-    { "Dana Whitfield", "Sideline Reporter" },
+    { "Suzy Kolber", "ESPN Sideline" },     /* the game's own sideline reporter (2026-12-13, the user's call) */
     { "Marcus Bell", "Metro Sports Daily" },
     { "Renee Castillo", "Gridiron Weekly" },
     { "Theo Grant", "City Sports Radio" },
     { "Alicia Moore", "Pro Football Insider" },
 };
+
+/* ---- Suzy's own voice: her recorded lines, read from the player's disc (2026-12-13) -----------
+ * The sideline interview is Suzy Kolber's, the game's ESPN sideline reporter. Her lines are cues
+ * of the disc's commentary bank "lines" (an AUSB stream: outer 3130 of the vc_53450030 banks,
+ * mono Xbox IMA ADPCM, 36-byte blocks of 64 samples, 22050 Hz), split over the banks 5..8. A cue
+ * is read from the player's own disc folder, checked against the hash of the retail bytes (a
+ * modded or other disc: no voice, the text stays), decoded to a WAV in saves\mycareer-home\voice
+ * (made on the player's machine, from the player's disc: nothing of the disc ships) and played on
+ * the presentation voice. Only lines that fit are used; the questions stay text.
+ * NFL2K5_MC_SUZY_VOICE=0: text only. */
+extern int nfl2k5_presentation_voice_play(int ch, const char *path, float volume);
+extern void nfl2k5_presentation_voice_stop(int ch);
+#define SUZY_CH 0
+static int s_suzy_praise;                      /* this interview opens with her praise (a big game) */
+static const char *s_suzy_praise_said;          /* the praise she said (shown over the first question) */
+static int s_suzy_due;                         /* her praise waits for the picture */
+static const char *s_suzy_bye;                 /* the sign-off she said (its words on screen), or none */
+typedef struct { uint32_t off, size, fnv; const char *text; } SuzyCue;
+enum { SZ_PRAISE, SZ_BYE, SZ_KINDS };
+#define SZ_PER 6
+/* the cues (lines bank ids in the comments): her post-game praise for the player (9794..9804) and
+ * her throw back to the booth (9785..9791), transcribed and checked against her other lines */
+static const SuzyCue k_suzy[SZ_KINDS][SZ_PER] = {
+    { { 606070440u, 21780u, 0xA1011770u, "You played great today!" },            /* 9799 */
+      { 605985696u, 20736u, 0xD6690328u, "You really came up big." },             /* 9795 */
+      { 606006432u, 22500u, 0xA872FAD9u, "You excelled under pressure today." },  /* 9796 */
+      { 606092220u, 23148u, 0x8202BBBDu, "You helped carry your team today." },   /* 9800 */
+      { 606115368u, 20016u, 0xEA6403DDu, "You really showed up today." },         /* 9801 */
+      { 606165480u, 18072u, 0x538149C7u, "You played brilliantly." } },           /* 9803 */
+    { { 605853108u, 13248u, 0x1E81C65Cu, "Back to you, Dan." },                   /* 9785 */
+      { 605871864u, 10260u, 0x0233D5CCu, "Back to you." },                        /* 9787 */
+      { 605882124u, 13752u, 0x4CF4B1E9u, "Back to you guys!" },                   /* 9788 */
+      { 605909952u, 14940u, 0xD5A3C79Cu, "Dan, back to you." },                   /* 9790 */
+      { 605924892u, 22824u, 0x4CE9AFA4u, "Guys, back to you." } },                /* 9791 */
+};
+static const struct { int bank; uint32_t at, len; } k_lines_seg[4] = {
+    { 5, 154800128u, 153171968u }, { 6, 0u, 458231808u }, { 7, 0u, 319197184u }, { 8, 0u, 614074656u },
+};
+
+static int suzy_on(void)
+{
+    const char *e = getenv("NFL2K5_MC_SUZY_VOICE");
+    return !(e && e[0] == '0');
+}
+
+/* the cue's bytes from the bank files, across a bank boundary if it falls on one */
+static int suzy_read(uint32_t off, uint32_t size, uint8_t *dst)
+{
+    char root[MAX_PATH], path[MAX_PATH + 32];
+    DWORD n = GetEnvironmentVariableA("NFL2K5_ROOT", root, sizeof root);
+    uint32_t done = 0, base = 0;
+    int i;
+    if (!n || n >= sizeof root) {
+        GetModuleFileNameA(NULL, root, sizeof root);
+        { char *b = strrchr(root, '\\'); if (b) *b = 0; }
+    }
+    /* the mounted disc root, as main.c picks it: <root>\original\disc when it holds default.xbe, else <root>\original */
+    snprintf(path, sizeof path, "%s\\original\\disc\\default.xbe", root);
+    snprintf(root + strlen(root), sizeof root - strlen(root), GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES ? "\\original\\disc" : "\\original");
+    for (i = 0; i < 4 && done < size; i++) {
+        uint32_t lo = base, hi = base + k_lines_seg[i].len;
+        base = hi;
+        if (off + done >= hi || off + done < lo) continue;
+        {
+            uint32_t at = off + done - lo, take = hi - (off + done);
+            HANDLE f;
+            LARGE_INTEGER li;
+            DWORD got = 0;
+            if (take > size - done) take = size - done;
+            snprintf(path, sizeof path, "%s\\vc_53450030\\%d", root, k_lines_seg[i].bank);
+            f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+            if (f == INVALID_HANDLE_VALUE) return 0;
+            li.QuadPart = (LONGLONG)k_lines_seg[i].at + at;
+            if (!SetFilePointerEx(f, li, NULL, FILE_BEGIN) || !ReadFile(f, dst + done, take, &got, NULL) || got != take) { CloseHandle(f); return 0; }
+            CloseHandle(f);
+            done += take;
+        }
+    }
+    return done == size;
+}
+
+static void suzy_put16(FILE *f, uint32_t v) { fputc((int)(v & 255), f); fputc((int)(v >> 8 & 255), f); }
+static void suzy_put32(FILE *f, uint32_t v) { suzy_put16(f, v & 0xFFFF); suzy_put16(f, v >> 16); }
+
+/* Xbox IMA ADPCM (mono, 36-byte blocks: predictor, step index, 32 bytes of nibbles) to a WAV */
+static int suzy_wav(const SuzyCue *c, const char *out)
+{
+    static const int k_step[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118,
+        130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060,
+        1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484,
+        7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+    static const int k_idx[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+    uint8_t *src;
+    uint32_t h = 2166136261u, i, nb;
+    FILE *f;
+    if (!c->size || c->size % 36u || c->size > 4u * 1024u * 1024u) return 0;
+    src = (uint8_t *)malloc(c->size);
+    if (!src) return 0;
+    if (!suzy_read(c->off, c->size, src)) { free(src); MH_LOG("suzy: cue at %u not readable from the disc\n", c->off); return 0; }
+    for (i = 0; i < c->size; i++) { h ^= src[i]; h *= 16777619u; }
+    if (h != c->fnv) { free(src); MH_LOG("suzy: cue at %u is not the retail line (hash %08X): no voice\n", c->off, h); return 0; }
+    nb = c->size / 36u;
+    if (fopen_s(&f, out, "wb") || !f) { free(src); return 0; }
+    fwrite("RIFF", 1, 4, f); suzy_put32(f, 36u + nb * 128u); fwrite("WAVEfmt ", 1, 8, f);
+    suzy_put32(f, 16); suzy_put16(f, 1); suzy_put16(f, 1); suzy_put32(f, 22050); suzy_put32(f, 44100); suzy_put16(f, 2); suzy_put16(f, 16);
+    fwrite("data", 1, 4, f); suzy_put32(f, nb * 128u);
+    for (i = 0; i < nb; i++) {
+        const uint8_t *b = src + i * 36u;
+        int pred = (int16_t)(b[0] | b[1] << 8), idx = b[2], n;
+        if (idx > 88) idx = 88;
+        suzy_put16(f, (uint32_t)(uint16_t)pred);
+        for (n = 0; n < 63; n++) {
+            int nib = (b[4 + n / 2] >> (4 * (n & 1))) & 15, st = k_step[idx], d = st >> 3;
+            if (nib & 1) d += st >> 2;
+            if (nib & 2) d += st >> 1;
+            if (nib & 4) d += st;
+            pred += (nib & 8) ? -d : d;
+            if (pred > 32767) pred = 32767; if (pred < -32768) pred = -32768;
+            idx += k_idx[nib & 7]; if (idx < 0) idx = 0; if (idx > 88) idx = 88;
+            suzy_put16(f, (uint32_t)(uint16_t)pred);
+        }
+    }
+    fclose(f);
+    free(src);
+    return 1;
+}
+
+/* one of her lines of this kind (any that fit), played now; 0 = none (text only) */
+static const char *suzy_say(int kind)
+{
+    char dir[MAX_PATH], out[MAX_PATH];
+    const SuzyCue *pick[SZ_PER];
+    const SuzyCue *c;
+    int n = 0, i;
+    if (!suzy_on() || kind < 0 || kind >= SZ_KINDS) return NULL;
+    for (i = 0; i < SZ_PER; i++) if (k_suzy[kind][i].size) pick[n++] = &k_suzy[kind][i];
+    if (!n) return NULL;
+    c = pick[(GetTickCount() / 17u) % (unsigned)n];
+    ini_path();
+    snprintf(dir, sizeof dir, "%s", s_ini);
+    { char *b = strrchr(dir, '\\'); if (b) *b = 0; }
+    snprintf(dir + strlen(dir), sizeof dir - strlen(dir), "\\voice");
+    CreateDirectoryA(dir, NULL);
+    snprintf(out, sizeof out, "%s\\suzy-%u.wav", dir, c->off);
+    if (GetFileAttributesA(out) == INVALID_FILE_ATTRIBUTES && !suzy_wav(c, out)) return NULL;
+    if (nfl2k5_presentation_voice_play(SUZY_CH, out, 1.0f)) return NULL;
+    MH_LOG("suzy: \"%s\" (%s)\n", c->text, out);
+    return c->text;
+}
 
 /* the biggest play of the game in the group's terms: its length (yards), what it was */
 static int big_play(const PostGame *p, const char **what)
@@ -1149,12 +1448,14 @@ static void interview_build(void)
     QA *a = &s_w.qa[0];
     s_w.nqa = 1;
     s_w.reporter = 0;
+    s_suzy_praise = 0;
     if (lng >= 30 && what[0]) {
         static const char *const f[3] = { "That %d-yard %s changed the game. What got you going on that one?",
                                            "Walk me through the %d-yard %s. What did you see?",
                                            "The %d-yard %s had this crowd on its feet. What happened there?" };
         snprintf(q, sizeof q, f[r], lng, what);
         qa_set(a, q);
+        s_suzy_praise = p->won >= 0;
         qa_add(a, "The line gave me all day. That one's on them.", 3, 5, 1, 0, 0);
         qa_add(a, "I saw it before the snap. I knew it was over.", -1, -2, 4, 3, 0);
         qa_add(a, "Great call by Coach. We set it up all game.", 5, 2, 0, 0, 0);
@@ -1163,6 +1464,7 @@ static void interview_build(void)
                               (p->group >= W_DL && p->group <= W_DB && (v[1] >= 1 || v[2] >= 1)))) {
         snprintf(q, sizeof q, "Big day for you in a %d-%d win. Was this your best game?", p->us, p->them);
         qa_set(a, q);
+        s_suzy_praise = 1;
         qa_add(a, "It's a team win. Everybody did their job.", 3, 5, 1, 0, 0);
         qa_add(a, "Best so far. There's more coming.", 0, 0, 4, 3, 0);
         qa_add(a, "I've been waiting for a day like this all year.", -1, 1, 3, 4, 0);
@@ -1254,6 +1556,14 @@ static void postgame_answer(int pick)
     if (a->bonus[pick]) { s_c.sp += a->bonus[pick]; s_c.sp_total += a->bonus[pick]; }
     week_flag_set(s_w.pg.place, WF_POSTGAME);              /* this game's interview and presser have given their changes */
     if (s_w.panel == P_PRESSER) rivals_presser_answered(s_w.qi, pick);
+    {   /* the feed: the most newsworthy answer of the day is quoted when the presser ends */
+        const char *topic = NULL;
+        if (s_w.panel == P_PRESSER && s_w.qi == 1) topic = "on his own game";
+        else if (s_w.panel == P_PRESSER && s_w.qi == 2)
+            topic = s_c.agent_req == 2 ? "on the trade talk" : s_c.meter[M_HAPPY] < 35 ? "on his role" : "on his contract";
+        else if (s_w.panel == P_PRESSER && s_w.qi >= 3) topic = "on his rival";
+        so_press_answer(topic, a->a[pick], a->d[pick][0], a->d[pick][2]);
+    }
     career_save();
     call_line(2 + (s_w.panel == P_PRESSER), "answer", a->a[pick]);
     fprintf(stderr, "[MCHOME] %s answer \"%s\": coach %+d team %+d fans %+d happy %+d, bonus %d -> %d/%d/%d/%d\n",
@@ -1466,8 +1776,10 @@ static void panel_open(int p)
 {
     s_w.panel = p; s_w.pick = 0; s_w.top = 0; s_w.phase = 0; s_w.t = 0.0f; s_w.msg[0] = 0; s_w.done = 0;
     if (p == P_INTERVIEW || p == P_PRESSER) { s_w.qi = 0; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
-    if (p == P_INTERVIEW) { memset(s_w.sum, 0, sizeof s_w.sum); interview_build(); }
+    if (p == P_INTERVIEW) { memset(s_w.sum, 0, sizeof s_w.sum); interview_build(); s_suzy_bye = NULL; s_suzy_praise_said = NULL; s_suzy_due = s_suzy_praise; }
+    if (p == P_INTERVIEW) press_preload();
     if (p == P_PRESSER) { presser_build(); press_preload(); }
+    if (p == P_SOCIAL) so_panel_opened();            /* the newest post on top; opening it is reading it */
     if (p == P_FILM) { s_w.qi = 0; s_w.chosen = -1; if (!film_build()) snprintf(s_w.msg, sizeof s_w.msg, "No film yet: the schedule is not set."); }
     if (p != P_NONE) MH_LOG("panel %d\n", p);
 }
@@ -1481,7 +1793,11 @@ static int panel_frame(uint32_t fsm)
     s_w.t += frame_dt(fsm);
     s_h.anim += frame_dt(fsm);
     edge = pad_edges();
-    if (s_w.panel == P_PRESSER && press_waiting(fsm)) return 1;     /* fading out while the uniform loads: no input yet */
+    if (week_talk() && press_waiting(fsm)) return 1;     /* fading out while the uniform loads: no input yet */
+    if (s_w.panel == P_INTERVIEW && s_suzy_due && press_cover() < 0.6f) {    /* the picture is up: a big game, her own praise first */
+        s_suzy_due = 0; s_w.t = 0.0f;
+        s_suzy_praise_said = suzy_say(SZ_PRAISE);
+    }
     switch (s_w.panel) {
     case P_STATUS:
         if (edge & (BTN_A | BTN_B)) { sound(SND_SELECT); s_w.panel = P_NONE; }
@@ -1519,10 +1835,14 @@ static int panel_frame(uint32_t fsm)
                 snprintf(s_w.msg, sizeof s_w.msg, "%s %d -> %d  (-%d point%s)", k_rating[a], r, r + 1, c, c == 1 ? "" : "s");
                 fprintf(stderr, "[MCHOME] upgrade %s %d -> %d for %d points (left %d), record %08X +%02X\n", k_rating[a], r, r + 1, c, s_c.sp, rec,
                         0x36 + a);
+                so_rating(k_rating[a], r + 1);
                 sound(SND_SELECT);
             }
         }
         break; }
+    case P_SOCIAL:
+        so_panel_frame(edge);
+        break;
     case P_RIVALS:
     case P_TEXTS:
         rivals_panel_frame(edge);
@@ -1537,8 +1857,10 @@ static int panel_frame(uint32_t fsm)
                 int was = s_w.panel;
                 sound(SND_SELECT);
                 s_w.panel = P_NONE;
+                if (was == P_INTERVIEW) nfl2k5_presentation_voice_stop(SUZY_CH);
                 if (was == P_INTERVIEW && s_w.pg.valid) panel_open(P_PRESSER);     /* the presser follows */
-                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); press_screen_close(); }
+                else if (was == P_INTERVIEW) press_screen_close();
+                else if (was == P_PRESSER) { s_c.pg_week = s_w.pg.week + 1; s_w.pg.valid = 0; career_save(); press_screen_close(); so_press_done(); }
             }
             break;
         }
@@ -1549,7 +1871,7 @@ static int panel_frame(uint32_t fsm)
             break;
         }
         if (s_w.phase == 0) {                                /* the question types in */
-            if (s_w.t > (s_w.panel == P_PRESSER ? (float)strlen(a->q) / 45.0f + 1.4f + (s_w.qi == 0 ? 3.5f : 0.0f) : 0.8f) || (edge & BTN_A)) {
+            if (s_w.t > (s_w.panel == P_PRESSER ? (float)strlen(a->q) / 45.0f + 1.4f + (s_w.qi == 0 ? 3.5f : 0.0f) : s_w.panel == P_INTERVIEW && s_w.qi == 0 && s_suzy_praise_said ? 2.4f : 0.8f) || (edge & BTN_A)) {
                 s_w.phase = 1; s_w.t = 0.0f; s_w.pick = 0;
                 call_line(s_w.panel == P_FILM ? 4 : 2 + (s_w.panel == P_PRESSER), "question", a->q);
                 edge &= ~BTN_A;
@@ -1575,6 +1897,9 @@ static int panel_frame(uint32_t fsm)
             if (s_w.qi + 1 < total) { s_w.qi++; s_w.phase = 0; s_w.t = 0.0f; s_w.chosen = -1; memset(s_w.delta, 0, sizeof s_w.delta); }
             else {
                 s_w.done = 1;
+                if (s_w.panel == P_INTERVIEW) {              /* her sign-off, in her own voice when the disc has one that fits */
+                    s_suzy_bye = suzy_say(SZ_BYE);
+                }
                 if (s_w.panel == P_FILM) {
                     int pts = s_w.film_right >= total ? 2 : s_w.film_right * 2 >= total ? 1 : 0;
                     s_c.film_week = season_week() + 1;
@@ -1582,6 +1907,7 @@ static int panel_frame(uint32_t fsm)
                     s_c.sp += pts; s_c.sp_total += pts;
                     if (pts) meter_add(M_COACH, s_w.film_right >= total ? 3 : 1);
                     career_save();
+                    if (s_w.film_right >= total) so_film_perfect(total);
                     snprintf(s_w.msg, sizeof s_w.msg, "%d of %d right: +%d point%s%s", s_w.film_right, total, pts, pts == 1 ? "" : "s",
                              pts ? ", and the coaches noticed" : "");
                     fprintf(stderr, "[MCHOME] film room: %d/%d right, +%d points, coach trust %d\n", s_w.film_right, total, pts, s_c.meter[M_COACH]);
@@ -1599,6 +1925,9 @@ static int panel_frame(uint32_t fsm)
  * football, no real league or sponsor marks), in the host scene's metres. The 2D panels go on
  * top. Without the host renderer (Linux/Android today) the panels draw their own flat stage. */
 enum { STG_NONE, STG_SIDELINE, STG_PRESS };
+static int s_press_pushed;                          /* the press screen (his model) is up */
+/* the two talks after a game, on the press screen: the sideline interview and the press conference */
+static int week_talk(void) { return s_w.panel == P_PRESSER || s_w.panel == P_INTERVIEW; }
 static XboxHostScene s_stage;
 static int s_stage_kind, s_backdrop_mesh = -2;
 
@@ -1927,6 +2256,63 @@ static int person(float x, float z, int seated, int hand_up, uint32_t shirt, uin
     return first;
 }
 
+static float s_spot[3] = { 5.0f, 0.25f, 1.15f };          /* where he stands: the podium, or the sideline (the stage's origin) */
+#define PODIUM_X s_spot[0]
+#define PODIUM_Y s_spot[1]
+#define PODIUM_Z s_spot[2]
+
+/* The interview's stadium, read and made into meshes on a thread of its own while the home fades
+ * to black (a quarter of a second or so). None (a disc or pack without that bundle, a game whose
+ * stadium was not seen): the interview is held in the press room instead. */
+#ifdef _WIN32
+extern int mc_stadium_load(const char *code, char tod, char wx, const char *fans, int *ids, int max);   /* nfl2k5_mycareer_crib.cpp */
+#else
+static int mc_stadium_load(const char *code, char tod, char wx, const char *fans, int *ids, int max)
+{ (void)code; (void)tod; (void)wx; (void)fans; (void)ids; (void)max; return 0; }
+#endif
+static struct { char code[16], fans[8], tod, wx; int ids[200]; volatile LONG n; HANDLE th; } s_stad;
+static DWORD WINAPI stad_thread(LPVOID arg)
+{
+    int n = s_stad.code[0] ? mc_stadium_load(s_stad.code, s_stad.tod, s_stad.wx, s_stad.fans, s_stad.ids, (int)(sizeof s_stad.ids / sizeof s_stad.ids[0])) : 0;
+    (void)arg;
+    if (!n && s_stad.wx != 'd' && s_stad.code[0]) n = mc_stadium_load(s_stad.code, s_stad.tod, 'd', s_stad.fans, s_stad.ids, (int)(sizeof s_stad.ids / sizeof s_stad.ids[0]));
+    InterlockedExchange(&s_stad.n, n);
+    return 0;
+}
+static int stad_ready(void)
+{
+    if (!s_stad.th) return 1;
+    if (WaitForSingleObject(s_stad.th, 0) != WAIT_OBJECT_0) return 0;
+    CloseHandle(s_stad.th); s_stad.th = NULL;
+    return 1;
+}
+static void stad_start(void)
+{
+    const char *e = getenv("NFL2K5_MC_HOME_STADIUM");      /* tests: "s26nd,26" = code, time, weather, fans */
+    uint32_t rec = me_rec(), slot, st;
+    int idx = -1;
+    if (s_stad.th) { WaitForSingleObject(s_stad.th, INFINITE); CloseHandle(s_stad.th); s_stad.th = NULL; }
+    s_stad.n = 0;
+    snprintf(s_stad.code, sizeof s_stad.code, "%s", s_w.pg.stad); snprintf(s_stad.fans, sizeof s_stad.fans, "%s", s_w.pg.fans);
+    s_stad.tod = s_w.pg.tod ? s_w.pg.tod : 'd'; s_stad.wx = s_w.pg.wx ? s_w.pg.wx : 'd';
+    if (!s_stad.code[0] && rec && (slot = my_team(rec, &idx)) != 0) {      /* not seen: his own team's */
+        st = res_ptr(slot + 0x114u);
+        if (st) wtoa(res_ptr(st + 0x0Cu), s_stad.code, sizeof s_stad.code);
+        wtoa(res_ptr(slot + 0x10Cu), s_stad.fans, sizeof s_stad.fans);
+    }
+    if (e && strlen(e) >= 5) {
+        size_t k = strcspn(e, ",");
+        if (k >= 3 && k < 16) {
+            snprintf(s_stad.code, sizeof s_stad.code, "%.*s", (int)k - 2, e);
+            s_stad.tod = e[k - 2]; s_stad.wx = e[k - 1];
+            if (e[k]) snprintf(s_stad.fans, sizeof s_stad.fans, "%s", e + k + 1);
+        }
+    }
+    s_stad.th = CreateThread(NULL, 0, stad_thread, NULL, 0, NULL);
+    if (!s_stad.th) stad_thread(NULL);
+    s_stage_kind = STG_NONE;
+}
+
 static int press_people(void);
 static int press_seated(void);
 static int rep_on(void);
@@ -1939,6 +2325,7 @@ static void stage_build(int kind)
     s_stage.highlight = -1;
     s_stage_kind = kind;
     if (kind == STG_PRESS) {
+        s_spot[0] = 5.0f; s_spot[1] = 0.25f; s_spot[2] = 1.15f;
         /* An NBA 2K-style press room, 10 x 8 m: the step-and-repeat on the back wall (z = 0), the stage
          * with the podium, a side table, three rows of reporters facing it, TV cameras on tripods at the
          * back, light stands. The player stands at the podium (x 5, z 1.25): a figure in the team's
@@ -2028,29 +2415,21 @@ static void stage_build(int kind)
         fprintf(stderr, "[MCHOME] press room: %d boxes (of %d), %d meshes (of %d), %d reporters\n", s_stage.nbox, XBOX_HOSTSCENE_BOXES,
                 s_stage.nmesh, XBOX_HOSTSCENE_MESHES, n);
     } else if (kind == STG_SIDELINE) {
-        /* the sideline after the game: turf with yard lines, the wall, the stands, the lights */
-        s_stage.sky[0] = 0.25f; s_stage.sky[1] = 0.3f; s_stage.sky[2] = 0.42f;
-        s_stage.ground[0] = 0.1f; s_stage.ground[1] = 0.16f; s_stage.ground[2] = 0.08f;
-        stage_box(-30, -0.1f, -40, 30, 0, 12, 0x2E6A2A, HS_MAT_FABRIC);
-        for (i = -5; i <= 5; i++) stage_box(-30, 0.0f, -4.57f * (float)i - 0.06f - 12.0f, 30, 0.004f, -4.57f * (float)i + 0.06f - 12.0f, 0xE8E8E8, HS_MAT_MATTE);
-        stage_box(-30, 0.004f, 4.0f, 30, 0.006f, 4.1f, 0xE8E8E8, HS_MAT_MATTE);       /* the sideline */
-        stage_box(-30, 0, 9.0f, 30, 1.2f, 9.4f, 0x101C3A, HS_MAT_FABRIC);              /* the wall's padding */
-        stage_box(-30, 1.15f, 9.0f, 30, 1.25f, 9.42f, 0xC8202C, HS_MAT_MATTE);
-        for (i = 0; i < 12; i++)
-            stage_box(-30, 1.2f + 0.9f * (float)i, 9.4f + 1.1f * (float)i, 30, 1.5f + 0.9f * (float)i, 10.6f + 1.1f * (float)i,
-                      (i & 1) ? 0x2A2A34 : 0x34343F, HS_MAT_FABRIC);
-        for (i = 0; i < 4; i++) stage_box(-24.0f + 16.0f * (float)i, 22.0f, 24.0f, -20.0f + 16.0f * (float)i, 24.0f, 24.5f, 0xFFFFFF, HS_MAT_EMISSIVE);
-        stage_box(1.2f, 0, 6.2f, 1.9f, 0.9f, 6.9f, 0x3A3A44, HS_MAT_MATTE);            /* the bench's end */
-        { XboxHostLight l = { { 0.0f, 14.0f, 0.0f }, { 2.2f, 2.2f, 2.1f }, 60.0f }; s_stage.light[0] = l; }
-        { XboxHostLight l = { { -12.0f, 12.0f, 8.0f }, { 1.4f, 1.45f, 1.6f }, 50.0f }; s_stage.light[1] = l; }
-        { XboxHostLight l = { { 10.0f, 12.0f, -10.0f }, { 1.2f, 1.2f, 1.3f }, 50.0f }; s_stage.light[2] = l; }
-        s_stage.nlight = 3;
-        s_stage.sky[0] = 0.55f; s_stage.sky[1] = 0.6f; s_stage.sky[2] = 0.7f;
-        s_stage.ground[0] = 0.25f; s_stage.ground[1] = 0.35f; s_stage.ground[2] = 0.2f;
-        s_stage.room[0] = -30; s_stage.room[1] = -40; s_stage.room[2] = 30; s_stage.room[3] = 40; s_stage.ceiling = 40.0f;
-        s_stage.eye[0] = -3.0f; s_stage.eye[1] = 1.7f; s_stage.eye[2] = 1.0f;
-        s_stage.at[0] = 2.0f; s_stage.at[1] = 1.2f; s_stage.at[2] = 9.5f;
-        s_stage.fov_y = 60.0f;
+        /* the stadium the game was in, its own model from the disc (mc_stadium_load), around the
+         * player: he stands on the home sideline's white border (24.9 m from the middle), the
+         * field and the far stands behind him. Our own depth, so the game's model is in front. */
+        s_spot[0] = s_spot[1] = s_spot[2] = 0.0f;
+        for (i = 0; i < s_stad.n && s_stage.nmesh < XBOX_HOSTSCENE_MESHES; i++) {
+            XboxHostMeshInst *in = &s_stage.mesh[s_stage.nmesh++];
+            memset(in, 0, sizeof *in);
+            in->mesh = s_stad.ids[i];
+            in->m[0] = in->m[5] = in->m[10] = in->m[15] = 1.0f;
+            in->m[12] = -3.0f; in->m[14] = -24.9f;
+        }
+        s_stage.znear = 0.4f; s_stage.zfar = 9000.0f;
+        s_stage.eye[0] = 0.9f; s_stage.eye[1] = 1.7f; s_stage.eye[2] = 3.0f;
+        s_stage.at[1] = 1.5f;
+        s_stage.fov_y = 34.0f;
     }
     fprintf(stderr, "[MCHOME] stage %s: %d boxes, %d meshes\n", kind == STG_PRESS ? "press room" : "sideline", s_stage.nbox, s_stage.nmesh);
 }
@@ -2064,9 +2443,6 @@ static void stage_build(int kind)
  * model's space -- inches (the page's camera table 0x555D30 adds the record's height in inches),
  * y up, the model standing at the origin facing +z, here the spot behind the podium. The room
  * shares its depth with the game (zmap), so the podium hides the legs. */
-#define PODIUM_X 5.0f
-#define PODIUM_Y 0.25f
-#define PODIUM_Z 1.15f
 #define MODEL_UNITS 100.0f                                /* the player models are in centimetres */
 /* the model's origin is its hips: their height above the stage, from the record's height (+0x2B,
  * inches) at the usual leg proportion, 1 m when the record has none */
@@ -2136,7 +2512,7 @@ static void press_model_camera(int activate)
         s_stage.zmap[0] = -MEMF(s_h.camobj + 40u);
         s_stage.zmap[1] = MEMF(s_h.camobj + 56u);
         s_stage.zmap[2] = MODEL_UNITS;
-        s_stage.zmap[3] = 1.0f;
+        s_stage.zmap[3] = s_stage_kind == STG_SIDELINE ? 0.0f : 1.0f;   /* the stadium keeps its own */
     }
     /* the room's own coordinates are metres around the stage: the depth mapping measures distance
      * from the eye, which is the same in both spaces once scaled, so the stage keeps its own camera */
@@ -2221,18 +2597,49 @@ static void press_camera(void)
     }
 }
 
+/* The interview's shots: the two-shot's empty half is where she stands, off camera (the disc has
+ * her voice and no model of her). Waist up while she asks, closer while he answers, wide at the end. */
+static void sideline_camera(void)
+{
+    float t = s_h.anim, e[3], at[3], fov;
+    int k;
+    if (s_w.done) { e[0] = 1.9f; e[1] = 1.55f; e[2] = 4.4f; at[0] = 0.25f; at[1] = 1.35f; at[2] = 0.0f; fov = 40.0f; }
+    else if (s_w.phase == 0) { e[0] = 1.25f; e[1] = 1.62f; e[2] = 3.0f; at[0] = 0.28f; at[1] = 1.42f; at[2] = 0.0f; fov = 38.0f; }
+    else { e[0] = 0.75f; e[1] = 1.7f; e[2] = 2.7f; at[0] = 0.12f; at[1] = 1.5f; at[2] = 0.0f; fov = 34.0f; }
+    e[0] += 0.04f * sinf(t * 0.45f); e[1] += 0.02f * sinf(t * 0.7f); at[0] += 0.02f * sinf(t * 0.37f);
+    {   /* research: NFL2K5_MC_HOME_SIDE_CAM="ex,ey,ez,ax,ay,az,fov" holds one camera */
+        const char *pc = getenv("NFL2K5_MC_HOME_SIDE_CAM");
+        float v[7];
+        if (pc && sscanf(pc, "%f,%f,%f,%f,%f,%f,%f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) == 7) {
+            for (k = 0; k < 3; k++) { e[k] = v[k]; at[k] = v[3 + k]; }
+            fov = v[6];
+        }
+    }
+    for (k = 0; k < 3; k++) { s_stage.eye[k] = e[k]; s_stage.at[k] = at[k]; }
+    s_stage.fov_y = fov;
+}
+
 static const XboxHostScene *week_stage(void)
 {
     static int built_reporter = -1;
     if (!s_h.host) return NULL;
-    if (s_w.panel == P_PRESSER && s_w.press_wait) return NULL;    /* the home stays up while it fades out */
+    if (week_talk() && s_w.press_wait) {          /* the home, or the sideline before the press room, stays up while it fades out */
+        if (!s_press_pushed || s_stage_kind == STG_NONE) return NULL;
+        s_stage.time = s_h.anim;
+        if (podium_model_on() && me_rec()) press_model_camera(0);
+        return &s_stage;
+    }
     if (s_w.panel == P_PRESSER) {
         if (built_reporter != s_w.reporter) { s_stage_kind = STG_NONE; built_reporter = s_w.reporter; }
         if (press_logo_poll()) s_stage_kind = STG_NONE;          /* the team's logo is in: the backdrop again */
         stage_build(STG_PRESS);
         press_camera();
         if (podium_model_on() && me_rec()) press_model_camera(0);
-    } else if (s_w.panel == P_INTERVIEW) stage_build(STG_SIDELINE);
+    } else if (s_w.panel == P_INTERVIEW) {
+        if (s_stad.n > 0) { stage_build(STG_SIDELINE); sideline_camera(); }
+        else { stage_build(STG_PRESS); press_camera(); }      /* no stadium to be had: in the press room */
+        if (podium_model_on() && me_rec()) press_model_camera(0);
+    }
     else return NULL;
     s_stage.time = s_h.anim;
     return &s_stage;
@@ -2244,9 +2651,8 @@ static void week_stage_guest(void) { if (s_w.panel == P_PRESSER) press_player_dr
  * The Edit Player page draws its model on message 8, the game's 3D pass; drawing it in the UI
  * draw (message 7) left freed command-buffer chunks in the list sub_000334E0 walks (0x86868686).
  * So the room's trigger and the model go out on message 8, in that order, under our camera. */
-static int week_model_mode(void) { return s_h.host && s_w.panel == P_PRESSER && podium_model_on(); }
+static int week_model_mode(void) { return s_h.host && week_talk() && podium_model_on(); }
 static void week_draw_3d(void) { }
-static int s_press_pushed;
 static unsigned s_press_seen;                      /* timing log: the press screen's messages seen since the push */
 /* SCR_PRESS's 3D pass, before the page's model draw (0x00343EE0, next in the same list): the page's
  * model camera (0xCB8860) is put where our stage camera is, in the model's inches (the model
@@ -3022,11 +3428,11 @@ static void press_people_draw(void)
     gcall(sub_000916F0, 0, 0);
     gcall(sub_001C3600, 0, 0);
     MEM32(me_rec() + 0x1Cu) = keep1c;                                                  /* the record as it was */
-    rep_draw();                                                                        /* the reporters, same camera */
+    if (s_stage_kind == STG_PRESS) rep_draw();                                                                        /* the reporters, same camera */
     if (press_cover() > 0.0f) {          /* the models draw after the UI pass: the fade's black goes over them too */
         gcall(sub_0002AC80, gcall(sub_00069180, 0, 0), 0);
         press_cover_rect();
-        if (press_cover() >= 0.99f && s_w.w[0]) { h_put(s_w.w[0], "POSTGAME PRESS CONFERENCE"); text(s_w.w[0], 0, 320.0f, 238.0f, 0xFFFFFFFFu); }
+        if (press_cover() >= 0.99f && s_w.w[0]) { h_put(s_w.w[0], s_w.panel == P_INTERVIEW ? "ON THE SIDELINE" : "POSTGAME PRESS CONFERENCE"); text(s_w.w[0], 0, 320.0f, 238.0f, 0xFFFFFFFFu); }
     }
     gcall(sub_0002AC80, s_h.camsave, 0);
     MEM32(0x00CB8B14u) = keep;
@@ -3054,7 +3460,9 @@ static void press_preload(void)
         if (e && atoi(e) > 0) { xbox_PresentRecord(atoi(e)); fprintf(stderr, "[MCHOME] press: recording %d s\n", atoi(e)); }
     }
     s_w.press_wait = 0; s_w.press_wait_t = 0.0f; s_w.press_fade_t = 0.0f;
+    if (s_w.panel == P_INTERVIEW) stad_start();
     if (!rec || !week_model_mode()) { press_screen_open(); return; }
+    if (s_press_pushed) { s_w.press_wait = 1; return; }      /* from the interview: his uniform is in, only the fade */
     tbl = MEM32(0x00B72918u);
     n = gaddr_ok(tbl) ? (int)MEM32(tbl + 0x18u) : 0;
     for (i = 0; i < n && i < 512; i++) {                  /* as the create: the record's team entry (0x1F4 each) */
@@ -3078,7 +3486,7 @@ static int press_waiting(uint32_t fsm)
     if (!s_w.press_wait) { s_w.press_fade_t += dt; return 0; }
     s_w.press_wait_t += dt;
     s_w.t = 0.0f;
-    if ((MEM32(0x00B09584u) == 0 && s_w.press_wait_t >= 0.35f) || s_w.press_wait_t > 8.0f) {
+    if ((MEM32(0x00B09584u) == 0 && stad_ready() && s_w.press_wait_t >= 0.35f) || s_w.press_wait_t > 8.0f) {
         MH_LOG("press: packages in after %.2f s (pending %u); the press screen goes up\n", s_w.press_wait_t, MEM32(0x00B09584u));
         s_w.press_wait = 0;
         press_screen_open();
@@ -3097,7 +3505,7 @@ static void press_cover_rect(void)
 static float press_cover(void)
 {
     float a;
-    if (s_w.panel != P_PRESSER || !week_model_mode()) return 0.0f;
+    if (!week_model_mode()) return 0.0f;
     if (s_w.press_wait) { a = s_w.press_wait_t / 0.3f; return a > 1.0f ? 1.0f : a; }
     a = 1.0f - (s_w.press_fade_t - 0.2f) / 0.45f;
     return a > 1.0f ? 1.0f : a < 0.0f ? 0.0f : a;
@@ -3137,8 +3545,9 @@ static void panel_rects(void)
 {
     int m;
     if (!s_w.panel) return;
+    if (s_w.panel == P_SOCIAL) { so_panel_rects(); return; }
     if (s_w.panel >= P_RIVALS) { rivals_panel_rects(); return; }
-    if (s_w.panel == P_PRESSER && s_w.press_wait) { press_cover_rect(); return; }    /* the home under the fade, nothing else */
+    if (week_talk() && s_w.press_wait) { press_cover_rect(); return; }    /* the home under the fade, nothing else */
     if (s_w.panel == P_PRESSER && s_h.host) {
         /* the 3D press room is under this: a lower third for the question and the answers */
         rect(20.0f, 294.0f, 600.0f, 150.0f, 0xC8000000u);
@@ -3177,17 +3586,16 @@ static void panel_rects(void)
         }
     } else if (s_w.panel == P_INTERVIEW) {
         if (!s_h.host) rect(0.0f, 0.0f, 640.0f, 480.0f, 0x90000000u);
-        rect(20.0f, 288.0f, 600.0f, 156.0f, 0xE0101018u);
-        rect(20.0f, 288.0f, 600.0f, 4.0f, 0xFFC03030u);
-        rect(30.0f, 300.0f, 110.0f, 104.0f, 0xFF26254Au);
-        { uint32_t t = lookup(0, FOURCC_TXTR, s_h.w_nophoto); if (t) rect_tex(35.0f, 305.0f, 100.0f, 94.0f, t, 0xFFFFE0D0u); }
-        rect(20.0f, 24.0f, 300.0f, 170.0f, 0xC0000000u);
+        rect(20.0f, 312.0f, 600.0f, 132.0f, 0xD0080C18u);             /* the lower third */
+        rect(20.0f, 286.0f, 290.0f, 26.0f, 0xF0B01824u);              /* her name over it: she is off camera */
+        rect(20.0f, 310.0f, 600.0f, 2.0f, 0xFFE8E8E8u);
+        rect(20.0f, 24.0f, 300.0f, s_w.phase == 2 || s_w.done ? 170.0f : 60.0f, 0xB0000000u);
     } else rect(40.0f, 40.0f, 560.0f, 360.0f, 0xD0101014u);
     if (s_w.panel == P_STATUS)
         for (m = 0; m < METERS; m++) meter_bar(372.0f, 100.0f + 34.0f * (float)m, m);
     if ((s_w.panel == P_INTERVIEW || s_w.panel == P_PRESSER) && s_w.phase == 1) {
-        float y0 = s_w.panel == P_PRESSER ? 352.0f : 346.0f;
-        rect(170.0f, y0 - 21.0f + 22.0f * (float)s_w.pick, 440.0f, 20.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
+        float y0 = s_w.panel == P_PRESSER ? 352.0f : 362.0f, x0 = s_w.panel == P_PRESSER ? 170.0f : 40.0f;
+        rect(x0, y0 - 21.0f + 22.0f * (float)s_w.pick, 610.0f - x0, 20.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
     }
     if (s_w.panel == P_FILM && s_w.phase == 1)
         rect(70.0f, 176.0f + 30.0f * (float)s_w.pick, 500.0f, 24.0f, (uint32_t)(0x90 + (int)(60.0f * sinf(s_h.anim * 5.0f))) << 24 | 0x26254Au);
@@ -3200,7 +3608,7 @@ static void panel_rects(void)
             if (d) arrow(x, y + 26.0f * (float)m, d > 0, d > 0 ? 0xFF2FD27Eu : 0xFFFF4848u);
         }
     }
-    if (s_w.panel == P_PRESSER) press_cover_rect();        /* the fade through black around the uniform's loading */
+    if (week_talk()) press_cover_rect();        /* the fade through black around the uniform's loading */
 }
 
 static void panel_text(void)
@@ -3209,10 +3617,11 @@ static void panel_text(void)
     int i, n;
     s_w.wn = 0;
     if (!s_w.panel) return;
+    if (s_w.panel == P_SOCIAL) { so_panel_text(); return; }
     if (s_w.panel >= P_RIVALS) { rivals_panel_text(); return; }
-    if (s_w.panel == P_PRESSER && press_cover() >= 0.5f) {   /* black: only the title card */
+    if (week_talk() && press_cover() >= 0.5f) {   /* black: only the title card */
         float a = press_cover();
-        if (a >= 0.99f) tx("POSTGAME PRESS CONFERENCE", 320.0f, 238.0f, 0xFFFFFFFFu);
+        if (a >= 0.99f) tx(s_w.panel == P_INTERVIEW ? "ON THE SIDELINE" : "POSTGAME PRESS CONFERENCE", 320.0f, 238.0f, 0xFFFFFFFFu);
         return;
     }
     switch (s_w.panel) {
@@ -3267,6 +3676,10 @@ static void panel_text(void)
         tx(b, 320.0f, 96.0f, 0xFFFFFFFFu);
         for (i = 0; i < s_w.nlog; i++) tx(s_w.log[i], 320.0f, 130.0f + 26.0f * (float)i, 0xFFC0C0C0u);
         if (!s_w.attempts) tx(s_w.snaps ? "Finish five snaps for an attempt to count." : "No snaps run: nothing scored.", 320.0f, 140.0f, 0xFF909090u);
+        if (drill_wants_targets() && s_w.snaps) {
+            snprintf(b, sizeof b, "Thrown your way %d   Caught %d   Incomplete %d", s_rx_targets, s_rx_catches, s_rx_drops);
+            tx(b, 320.0f, 284.0f, 0xFFFFFFFFu);
+        }
         snprintf(b, sizeof b, "Earned %d point%s   You have %d   This week %d / %d", s_w.earned, s_w.earned == 1 ? "" : "s", s_c.sp, s_c.wk_earned, WEEK_CAP);
         tx(b, 320.0f, 310.0f, 0xFF80FF80u);
         tx("Spend them: Upgrade Attributes (Mirror or Facility)", 320.0f, 340.0f, 0xFF909090u);
@@ -3316,7 +3729,7 @@ static void panel_text(void)
     case P_PRESSER: {
         const QA *a = &s_w.qa[s_w.qi];
         int pr = s_w.panel == P_PRESSER, chars = (int)(s_w.t * 45.0f);
-        float qy = pr ? 318.0f : 312.0f, ay = pr ? 352.0f : 346.0f;
+        float qy = pr ? 318.0f : 332.0f, ay = pr ? 352.0f : 362.0f, cx = pr ? 385.0f : 320.0f;
         if (pr) {
             char me[48] = "", f[32], l[32];
             uint32_t rec = me_rec();
@@ -3329,23 +3742,32 @@ static void panel_text(void)
             tx("POSTGAME", 170.0f, 46.0f, 0xFFFFD040u);
             tx(b, 170.0f, 70.0f, 0xFFFFFFFFu);
         }
-        tx(k_reporters[s_w.reporter][0], 85.0f, 424.0f, 0xFFFFFFFFu);
-        tx(k_reporters[s_w.reporter][1], 85.0f, 441.0f, 0xFFB0B0B0u);
+        if (pr) {
+            tx(k_reporters[s_w.reporter][0], 102.0f, 424.0f, 0xFFFFFFFFu);
+            tx(k_reporters[s_w.reporter][1], 102.0f, 441.0f, 0xFFB0B0B0u);
+        } else {
+            snprintf(b, sizeof b, "%s  -  %s", k_reporters[s_w.reporter][0], k_reporters[s_w.reporter][1]);
+            tx(b, 165.0f, 305.0f, 0xFFFFFFFFu);
+        }
         if (s_w.done) {
             tx(pr ? "That's all. Thanks, everybody."
                   : s_w.pg.won > 0 ? "Thanks for your time. Congratulations on the win."
-                  : s_w.pg.won < 0 ? "Thanks for your time. Tough one today." : "Thanks for your time. Hard-fought tie.", 385.0f, qy, 0xFFFFFFFFu);
-            tx("|CROSS| Continue", 385.0f, 430.0f, 0xFFC0C0C0u);
+                  : s_w.pg.won < 0 ? "Thanks for your time. Tough one today." : "Thanks for your time. Hard-fought tie.", cx, qy, 0xFFFFFFFFu);
+            if (!pr && s_suzy_bye) tx(s_suzy_bye, cx, qy + 22.0f, 0xFFFFFFFFu);   /* her throw back to the booth, in her voice */
+            tx("|CROSS| Continue", cx, 430.0f, 0xFFC0C0C0u);
         } else if (s_w.phase == 0) {
             (void)chars;                                       /* the question whole: never part-drawn */
-            tx_wrap(a->q, 46, 385.0f, qy, 20.0f, 3, 0xFFFFFFFFu);
+            if (!pr && s_w.qi == 0 && s_suzy_praise_said) {       /* her praise, in her voice, then the question */
+                tx(s_suzy_praise_said, cx, qy, 0xFFFFD040u);
+                tx_wrap(a->q, pr ? 46 : 58, cx, qy + 24.0f, 20.0f, 3, 0xFFFFFFFFu);
+            } else tx_wrap(a->q, pr ? 46 : 58, cx, qy, 20.0f, 3, 0xFFFFFFFFu);
         } else if (s_w.phase == 1) {
-            tx_wrap(a->q, 46, 385.0f, qy - 4.0f, 17.0f, 2, 0xFFC0C0C0u);
-            for (i = 0; i < a->na; i++) tx_fit(a->a[i], 390.0f, ay + 22.0f * (float)i, 150.0f, 614.0f, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
+            tx_wrap(a->q, pr ? 46 : 58, cx, qy - 4.0f, 17.0f, 2, 0xFFC0C0C0u);
+            for (i = 0; i < a->na; i++) tx_fit(a->a[i], pr ? 390.0f : 320.0f, ay + 22.0f * (float)i, pr ? 150.0f : 30.0f, 614.0f, i == s_w.pick ? 0xFFFFFFFFu : 0xFF909090u);
         } else {
             snprintf(b, sizeof b, "\"%s\"", a->a[s_w.chosen]);
-            tx_wrap(b, 46, 385.0f, qy + 10.0f, 20.0f, 3, 0xFFFFFFFFu);
-            tx("|CROSS| Next", 385.0f, 430.0f, 0xFFC0C0C0u);
+            tx_wrap(b, pr ? 46 : 58, cx, qy + 10.0f, 20.0f, 3, 0xFFFFFFFFu);
+            tx("|CROSS| Next", cx, 430.0f, 0xFFC0C0C0u);
         }
         if (s_w.phase == 2 || s_w.done) {
             float x = pr ? 592.0f : 284.0f, y = pr ? 118.0f : 98.0f;      /* right edges, clear of the arrows */
@@ -3418,6 +3840,67 @@ static void drill_settings(uint32_t fsm, uint32_t desc)
         }
     }
     gcall(sub_0014FC60, fsm, 0);                  /* the rows show their new values */
+}
+
+/* The practice's Team Select (retail screen 0x005275F8) opens with the pad on the home side,
+ * which for a defence drill is the opponent (the MyPlayer's team is away there): the user's
+ * pad then sat on the offence and the defence's play call never took input. Each pad's side
+ * is the controller table 0xE5FE88 (stride 0x1C, +0: 0 middle, 1 right = home, 2 left = away;
+ * get sub_000771F0, set sub_00077200); the screen's pad pictures are their own state at
+ * 0xB9C310 (stride 0x30), filled from the table when the screen opens (sub_000ED540 -> per pad
+ * sub_000ED490). A pad moved by the d-pad goes through sub_000EE190: the table, the picture,
+ * then sub_000ED410 (esi = the pad: the pad's player slot). The teams on screen: [0xACF63C]
+ * right, [0xACF640] left (their roster record lists, as the match's team data). Once the screen
+ * is up, a drill puts every pad that sits on a team onto the MyPlayer's team the same way: the
+ * table, sub_000ED490, sub_000ED410. The user can still move it after that. */
+#define SD_TEAMSELECT 0x005275F8u
+static uint32_t gcall_esi(uint32_t va, uint32_t ecx, uint32_t esi)
+{
+    uint32_t esp = g_esp, ebx = g_ebx, si = g_esi, edi = g_edi, ebp = g_ebp;
+    g_ecx = ecx; g_esi = esi;
+    PUSH32(g_esp, MH_RET);
+    if (recomp_interp_dirty(va)) recomp_interp_call(va);
+    else { recomp_func_t f = recomp_lookup(va); if (f) f(); else g_eax = 0; }
+    g_esp = esp; g_ebx = ebx; g_esi = si; g_edi = edi; g_ebp = ebp;
+    return g_eax;
+}
+static int team_has(uint32_t t, uint32_t rec)
+{
+    uint32_t k, cnt;
+    if (t < 0x10000u || t >= 0x04000000u || !rec) return 0;
+    cnt = MEM8(t + 0x11Cu);
+    for (k = 0; k < cnt && k < 71; k++) {
+        uint32_t p = MEM32(t + 4u * k);
+        if (p == rec || (p >= 0x10000u && p < 0x04000000u && same_player(p, rec))) return 1;
+    }
+    return 0;
+}
+static void drill_pad_service(void)
+{
+    static int frames;
+    uint32_t idx, rec, right, left, pad;
+    int want = 0, moved = 0;
+    if (!s_w.armed || s_padset) { frames = 0; return; }
+    idx = MEM32(MAIN_FSM + 0x100u);
+    if (idx >= 0x20u || MEM32(MAIN_FSM + idx * 8u) != SD_TEAMSELECT) { frames = 0; return; }
+    if (++frames < 15) return;                    /* the screen has opened and drawn its pads */
+    s_padset = 1;
+    rec = s_w.rec ? s_w.rec : me_rec();
+    right = MEM32(0x00ACF63Cu); left = MEM32(0x00ACF640u);
+    if (team_has(left, rec)) want = 2;
+    else if (team_has(right, rec)) want = 1;
+    if (!want) { fprintf(stderr, "[MCHOME] drill team select: the MyPlayer is on neither team (%08X / %08X): pads left alone\n", left, right); return; }
+    for (pad = 0; pad < 8; pad++) {
+        uint32_t a = 0x00E5FE88u + pad * 0x1Cu, side = MEM32(a);
+        if (!side || side == (uint32_t)want) continue;    /* not on a team (not plugged in, or in the middle), or already his */
+        MEM32(a) = (uint32_t)want;
+        gcall_esi(0x000ED490u, pad, 0);               /* the pad picture from the table */
+        gcall_esi(0x000ED410u, 0, pad);               /* the pad's player slot, as a d-pad move does */
+        moved++;
+        fprintf(stderr, "[MCHOME] drill team select: pad %u %s -> %s (the MyPlayer's team)\n", pad, side == 1 ? "right (home)" : "left (away)",
+                want == 1 ? "right (home)" : "left (away)");
+    }
+    if (!moved) fprintf(stderr, "[MCHOME] drill team select: the pad is already on the MyPlayer's team (%s)\n", want == 1 ? "right, home" : "left, away");
 }
 
 /* Career Home came back: a finished drill session, or a game to talk about. */
