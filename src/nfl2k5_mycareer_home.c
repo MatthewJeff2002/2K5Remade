@@ -1111,6 +1111,7 @@ static void week_hub_poll(void);
 static void press_people_start(void);
 static void press_people_draw(void);
 static int week_model_mode(void);
+static int week_talk(void);
 
 static XboxHostScene s_room;
 static int s_hot_box[HOTS];                   /* the box each hotspot glows */
