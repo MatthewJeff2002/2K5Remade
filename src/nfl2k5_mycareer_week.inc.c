@@ -2264,12 +2264,7 @@ static float s_spot[3] = { 5.0f, 0.25f, 1.15f };          /* where he stands: th
 /* The interview's stadium, read and made into meshes on a thread of its own while the home fades
  * to black (a quarter of a second or so). None (a disc or pack without that bundle, a game whose
  * stadium was not seen): the interview is held in the press room instead. */
-#ifdef _WIN32
 extern int mc_stadium_load(const char *code, char tod, char wx, const char *fans, int *ids, int max);   /* nfl2k5_mycareer_crib.cpp */
-#else
-static int mc_stadium_load(const char *code, char tod, char wx, const char *fans, int *ids, int max)
-{ (void)code; (void)tod; (void)wx; (void)fans; (void)ids; (void)max; return 0; }
-#endif
 static struct { char code[16], fans[8], tod, wx; int ids[200]; volatile LONG n; HANDLE th; } s_stad;
 static DWORD WINAPI stad_thread(LPVOID arg)
 {
