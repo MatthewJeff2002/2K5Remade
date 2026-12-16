@@ -96,6 +96,7 @@ extern uint32_t xbox_HeapAlloc(uint32_t size, uint32_t alignment);
 #define ACT_FAC       11u                  /* a Practice Facility row */
 #define ACT_RIVALS    12u                  /* the computer: the Rivals cards (nfl2k5_mycareer_rivals.inc.c) */
 #define ACT_TEXTS     13u                  /* the phone: Messages (rivalry headlines) */
+#define ACT_SOCIAL    15u                  /* the phone: Social, the feed about the MyPlayer (nfl2k5_mycareer_social.inc.c) */
 #define ACT_ATTIRE    14u                  /* the mirror: what the player wears at the press conference */
 #define MIRROR_ROW_ATTIRE 3
 #define ROWS          7
@@ -122,7 +123,8 @@ static const struct { const char *label; uint32_t action, link; } k_rows[SCREENS
     { { "Play Next Game", SD_ACT_NEXT, 0 }, { "Leave for the Practice Facility", ACT_FACILITY, 0 }, { 0 } },
     { { "Career Status", ACT_STATUS, 0 }, { "Rivals", ACT_RIVALS, 0 }, { "My Stats", SD_ACT_PLAYER, 0 }, { "Schedule", SD_ACT_SCHED, 0 }, { "Bank", ACT_INFO, 0 },
       { "Buy", ACT_BUY, 0 }, { "Furniture Shop", ACT_SHOP, 0 } },
-    { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { "Messages", ACT_TEXTS, 0 }, { 0 } },
+    { { "Call My Agent", ACT_AGENT, 0 }, { "Call The Coach", ACT_COACH, 0 }, { "Messages", ACT_TEXTS, 0 },
+      { "Social", ACT_SOCIAL, 0 }, { 0 } },
     { { "Edit Appearance", ACT_APPEAR, 0 }, { "Upgrade Attributes", ACT_UPGRADE, 0 }, { "Edit Attributes (free)", ACT_ATTR, 0 },
       { "Presser: Jersey", ACT_ATTIRE, 0 }, { 0 } },
     { { "Open Practice", ACT_FAC, 0 }, { "Position Training", ACT_FAC, 0 }, { "Film Room", ACT_FAC, 0 }, { "Upgrade Attributes", ACT_FAC, 0 },
@@ -363,6 +365,25 @@ static void panel_text(void);
 #include "nfl2k5_rivals.h"
 #define P_RIVALS 40                          /* week panels of the rivals file */
 #define P_TEXTS  41
+/* Social: the MyPlayer's feed (nfl2k5_mycareer_social.inc.c, included before the rivals file) */
+#define P_SOCIAL 42
+static void so_panel_opened(void);
+static void so_panel_frame(uint32_t edge);
+static void so_panel_rects(void);
+static void so_panel_text(void);
+static void so_phone_label(void);
+static void so_score(int us, int them);
+static void so_after_game(int sw, int my_result, const float *me, const char *opp_label);
+static void so_new_rival(const char *head, const char *rival, const char *rival_team);
+static void so_rival_goal(const char *goal, int met, const char *opp_label);
+static void so_rivalry_week(int sw, const char *rival, const char *opp_label);
+static void so_press_answer(const char *topic, const char *answer, int coach, int fans);
+static void so_press_done(void);
+static void so_practice_gold(const char *drill);
+static void so_film_perfect(int total);
+static void so_rating(const char *attr, int to);
+static void so_trade_request(void);
+static void so_on_home(void);
 static void rivals_final(int side, int my_result);
 static void rivals_on_home(void);
 static void rivals_presser_add(void);
@@ -2615,7 +2636,7 @@ static void call_answer(int opt)
             snprintf(s_h.reply, sizeof s_h.reply, s_c.agent_req == 2
                      ? "I'm already on it. These things take time. Keep playing well, it helps."
                      : "Heard. I'll start working the phones. Give me a few weeks before we hear anything real.");
-            if (s_c.agent_req != 2) { s_c.agent_week = week; meter_add(M_COACH, -6); meter_add(M_TEAM, -4); meter_add(M_FANS, -3); meter_add(M_HAPPY, 4); }
+            if (s_c.agent_req != 2) { s_c.agent_week = week; meter_add(M_COACH, -6); meter_add(M_TEAM, -4); meter_add(M_FANS, -3); meter_add(M_HAPPY, 4); so_trade_request(); }
             s_c.agent_req = 2;
             break;
         default:
@@ -2770,6 +2791,7 @@ static void buy(void)
 }
 
 #include "nfl2k5_mycareer_week.inc.c"
+#include "nfl2k5_mycareer_social.inc.c"
 #include "nfl2k5_mycareer_rivals.inc.c"
 #include "nfl2k5_mycareer_pick.inc.c"
 
@@ -2807,6 +2829,7 @@ static void mh_event(int scr, int msg, uint32_t fsm)
         if (scr == SCR_PC) lists_refresh();
         if (scr == SCR_MIRROR) attire_label();
         if (scr == SCR_DOOR) rivals_door_label();
+        if (scr == SCR_PHONE) so_phone_label();     /* "Social (2 new)" when something was posted since you last looked */
         s_h.shown = s_h.loaded;
         s_h.top = scr;
         for (i = 0; i < 4; i++) s_h.pad_prev[i] = MEM32(PAD_WORDS + (uint32_t)i * 0x244u);
@@ -2894,10 +2917,11 @@ static void mh_fn(void)
             else if (act == ACT_AGENT || act == ACT_COACH) { sound(SND_SELECT); call_open(fsm, act == ACT_COACH); }
             else if (act == ACT_FACILITY) { sound(SND_SELECT); gcall(sub_0006E390, fsm, s_h.header[SCR_FAC]); }
             else if (act == ACT_FAC) facility_action(fsm, row);
-            else if (act == ACT_STATUS || act == ACT_UPGRADE || act == ACT_RIVALS || act == ACT_TEXTS) {
+            else if (act == ACT_STATUS || act == ACT_UPGRADE || act == ACT_RIVALS || act == ACT_TEXTS || act == ACT_SOCIAL) {
                 sound(SND_SELECT);
                 gcall(sub_0006E450, fsm, s_h.header[SCR_HUB]);       /* back to the room, the panel over it */
-                panel_open(act == ACT_STATUS ? P_STATUS : act == ACT_UPGRADE ? P_UPGRADE : act == ACT_RIVALS ? P_RIVALS : P_TEXTS);
+                panel_open(act == ACT_STATUS ? P_STATUS : act == ACT_UPGRADE ? P_UPGRADE : act == ACT_RIVALS ? P_RIVALS
+                           : act == ACT_SOCIAL ? P_SOCIAL : P_TEXTS);
             }
             else if (act == ACT_APPEAR || act == ACT_ATTR) { sound(SND_SELECT); leave(act == ACT_ATTR ? MH_MIRROR_ATTR : MH_MIRROR_LOOK); }
             else if (act == ACT_ATTIRE) {                     /* a toggle: the list stays */
@@ -2967,7 +2991,7 @@ static uint32_t ih_handler(void)
     if (s_h.manual) return 0;
     {
         uint32_t rec = MEM32(SD_PLAYER);
-        if (rec >= 0x10000u && rec < 0xF0000000u) { career_load(rec); career_pay(rec); rivals_on_home(); }
+        if (rec >= 0x10000u && rec < 0xF0000000u) { career_load(rec); career_pay(rec); rivals_on_home(); so_on_home(); }
     }
     fprintf(stderr, "[MCHOME] Career Home on top: pushing the home (%s)\n", k_tier_name[s_c.tier]);
     if (s_h.host && s_built_tier != s_c.tier) s_room_rebuild = 1;          /* a new home since the last build */
