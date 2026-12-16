@@ -782,7 +782,7 @@ static void so_panel_text(void)
         tx(ini, 74.0f, y + 16.0f, 0xFFFFFFFFu);
         tx_l(p->name, 98.0f, y + 8.0f, sel ? 0xFFFFD040u : 0xFFFFFFFFu);
         so_ago(p, ago, sizeof ago);
-        snprintf(b, sizeof b, "%s  %s", p->handle, ago);
+        snprintf(b, sizeof b, "%s  %s", strlen(p->name) + strlen(p->handle) > 36 ? "" : p->handle, ago);   /* no room for both: the name says it */
         tx_r(b, 580.0f, y + 8.0f, 0xFF8890A0u);
         for (i = 0; i < nl; i++) tx_l(l[i], 98.0f, y + 26.0f + SO_STEP * (float)i, sel ? 0xFFFFFFFFu : 0xFFD8D8D8u);
         so_count(p->likes, lk, sizeof lk);
